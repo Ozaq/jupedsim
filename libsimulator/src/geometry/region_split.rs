@@ -62,8 +62,6 @@ pub fn split_into_regions(mesh: &SurfaceMesh) -> RegionSplit {
     RegionSplit { region, count }
 }
 
-const UNASSIGNED: usize = usize::MAX;
-
 // Tolerances of the planar floodfill. Membership is always tested against the SEED face's plane
 // (never a drifting average), so they bound a patch's total slab thickness and keep the result
 // independent of growth order. The values sit orders of magnitude between the two things they must
@@ -99,8 +97,8 @@ impl SeedPlane {
     }
 }
 
-/// One planar patch (phase 1), later a merged region (phase 2). Only union-find roots remain live; an
-/// absorbed patch's data is never read again.
+/// One planar patch (phase 1), later a merged region (phase 2). Only the data of union-find roots
+/// counts; that of an absorbed patch is never read again.
 #[derive(Debug)]
 struct Patch {
     /// Smallest face index, total tie-break of the height key.
@@ -111,12 +109,11 @@ struct Patch {
     neighbors: Vec<usize>,
     /// Bumped on every absorb, keys the failed-pair cache.
     version: u64,
-    alive: bool,
 }
 
 impl Patch {
     /// The patch of `faces`, which has the id `id` in `patch_of`.
-    fn new(mesh: &SurfaceMesh, faces: &[FaceId], patch_of: &[usize], id: usize) -> Self {
+    fn new(mesh: &SurfaceMesh, faces: &[FaceId], patch_of: &[Option<usize>], id: usize) -> Self {
         let min_z = faces
             .iter()
             .flat_map(|&f| mesh.face_vertices(f))
@@ -126,16 +123,15 @@ impl Patch {
             .flat_map(|&f| mesh.halfedges_around_face(mesh.face_halfedge(f)))
             .filter(|h| {
                 mesh.face(h.opposite())
-                    .is_none_or(|f| patch_of[f.index()] != id)
+                    .is_none_or(|f| patch_of[f.index()] != Some(id))
             })
             .collect();
         Self {
-            seed: faces.iter().copied().min().unwrap_or(FaceId(u32::MAX)),
+            seed: *faces.iter().min().expect("a patch has a face"),
             min_z,
             boundary,
             neighbors: Vec::new(),
             version: 0,
-            alive: true,
         }
     }
 
@@ -154,12 +150,12 @@ fn flood_fill(
     mesh: &SurfaceMesh,
     seed: FaceId,
     id: usize,
-    patch_of: &mut [usize],
+    patch_of: &mut [Option<usize>],
     patch_faces: &mut Vec<FaceId>,
     joins: impl Fn(FaceId) -> bool,
 ) {
     patch_faces.clear();
-    patch_of[seed.index()] = id;
+    patch_of[seed.index()] = Some(id);
     patch_faces.push(seed);
     let mut next = 0;
     while let Some(&face) = patch_faces.get(next) {
@@ -168,8 +164,8 @@ fn flood_fill(
             let Some(neighbor) = mesh.face(h.opposite()) else {
                 continue;
             };
-            if patch_of[neighbor.index()] == UNASSIGNED && joins(neighbor) {
-                patch_of[neighbor.index()] = id;
+            if patch_of[neighbor.index()].is_none() && joins(neighbor) {
+                patch_of[neighbor.index()] = Some(id);
                 patch_faces.push(neighbor);
             }
         }
@@ -183,17 +179,17 @@ fn flood_fill(
 fn resplit_exactly_coplanar(
     mesh: &SurfaceMesh,
     faces_to_split: &[FaceId],
-    patch_of: &mut [usize],
+    patch_of: &mut [Option<usize>],
     patches: &mut Vec<Patch>,
 ) {
     let mut in_set = vec![false; mesh.face_count()];
     for f in faces_to_split {
-        patch_of[f.index()] = UNASSIGNED;
+        patch_of[f.index()] = None;
         in_set[f.index()] = true;
     }
     let mut patch_faces = Vec::new();
     for &seed in faces_to_split {
-        if patch_of[seed.index()] != UNASSIGNED {
+        if patch_of[seed.index()].is_some() {
             continue;
         }
         let id = patches.len();
@@ -215,12 +211,12 @@ fn resplit_exactly_coplanar(
 /// Gives the patch id per face and the patches.
 fn grow_planar_patches(mesh: &SurfaceMesh) -> (Vec<usize>, Vec<Patch>) {
     let mut patches = Vec::new();
-    let mut patch_of = vec![UNASSIGNED; mesh.face_count()];
+    let mut patch_of = vec![None; mesh.face_count()];
     let normal_of: Vec<Vector3> = mesh.faces().map(|f| mesh.face_normal(f)).collect();
 
     let mut patch_faces = Vec::new();
     for seed in mesh.faces() {
-        if patch_of[seed.index()] != UNASSIGNED {
+        if patch_of[seed.index()].is_some() {
             continue;
         }
         let id = patches.len();
@@ -238,6 +234,10 @@ fn grow_planar_patches(mesh: &SurfaceMesh) -> (Vec<usize>, Vec<Patch>) {
             resplit_exactly_coplanar(mesh, &patch_faces, &mut patch_of, &mut patches);
         }
     }
+    let patch_of = patch_of
+        .into_iter()
+        .map(|patch| patch.expect("a face without a patch became the seed of one"))
+        .collect();
     (patch_of, patches)
 }
 
@@ -304,10 +304,10 @@ fn merge_to_fixpoint(
     let mut merged_any = true;
     while merged_any {
         merged_any = false;
-        let mut order: Vec<usize> = (0..patches.len()).filter(|&i| patches[i].alive).collect();
+        let mut order: Vec<usize> = (0..patches.len()).filter(|&i| parent[i] == i).collect();
         order.sort_unstable_by(|&x, &y| patches[x].compare_key(&patches[y]));
         for a in order {
-            if !patches[a].alive {
+            if parent[a] != a {
                 continue; // absorbed earlier in this sweep
             }
             while absorb_neighbor(mesh, patch_of, &mut patches, &mut parent, &mut failed, a) {
@@ -351,7 +351,6 @@ fn absorb_neighbor(
             failed.insert(key, versions);
             continue;
         }
-        patches[b].alive = false;
         patches[b].boundary = Vec::new();
         let (seed, min_z) = (patches[b].seed, patches[b].min_z);
         let neighbors = std::mem::take(&mut patches[b].neighbors);
