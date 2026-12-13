@@ -20,7 +20,7 @@
 //! surface mesh, which also keeps stacked floors apart.
 
 use crate::fsm;
-use crate::geometry::{self, bounding_box, GridParams, GridSpec, MIN_SPEED};
+use crate::geometry::{self, GridParams, GridSpec, MIN_SPEED, bounding_box};
 use crate::region_graph::{self, DirectedSeam};
 use crate::{AreaPiece, RegionGraph, Ring};
 #[cfg(test)]
@@ -2416,11 +2416,7 @@ mod tests {
             &ff,
             0,
             |x, _, v| {
-                if x < 9.5 {
-                    (0.1 * v).max(MIN_SPEED)
-                } else {
-                    v
-                }
+                if x < 9.5 { (0.1 * v).max(MIN_SPEED) } else { v }
             },
         );
         ff.set_speed_override(0, exits, &smoke).unwrap();

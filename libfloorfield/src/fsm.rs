@@ -183,7 +183,7 @@ fn iter_range(len: usize, rev: bool) -> Indices {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::{upwind_gradient, GridParams};
+    use crate::geometry::{GridParams, upwind_gradient};
 
     /// On a uniform speed field the travel time must equal euclidean distance.
     #[test]

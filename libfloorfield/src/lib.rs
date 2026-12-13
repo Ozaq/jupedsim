@@ -11,7 +11,7 @@
 //! A `MultiRegionFloorfield` owns one grid and one default speed field per
 //! region of a `RegionGraph`, joined along seams. A single walkable polygon is
 //! the special case of a graph with one region and no seams. The input types
-//! are plain structs shared with C++; they are checked once, when a field is
+//! are plain structs; they are checked once, when a field is
 //! built from them. Destinations are registered up front; each is solved on
 //! first use with the Fast Sweeping Method and kept until a speed field it is
 //! solved with changes; it is then solved again on its next query.
@@ -21,210 +21,76 @@ pub mod geometry;
 pub mod multi_region;
 pub mod region_graph;
 
-pub use ffi::{AreaPiece, GridInfo, Point2d, Region, RegionGraph, Ring, Seam};
-use multi_region::{FieldSettings, MultiRegionError, MultiRegionFloorfield};
+use multi_region::{MultiRegionError, MultiRegionFloorfield};
 
-// ── cxx bridge ──────────────────────────────────────────────────────────────
-
-#[cxx::bridge(namespace = "jupedsim::floorfield")]
-mod ffi {
-    /// 2-D point passed between Rust and C++.
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    struct Point2d {
-        x: f64,
-        y: f64,
-    }
-
-    /// A closed polygon ring, its vertices in order; the closing vertex is not
-    /// repeated.
-    #[derive(Clone, Debug, PartialEq)]
-    struct Ring {
-        points: Vec<Point2d>,
-    }
-
-    /// One walkable region: a polygon with holes. Boundaries run
-    /// counterclockwise, holes clockwise, so the region lies left of every
-    /// edge.
-    #[derive(Clone, Debug, PartialEq)]
-    struct Region {
-        outer: Ring,
-        holes: Vec<Ring>,
-    }
-
-    /// Region `from` opens into region `to` through edge `index` of its ring
-    /// `ring` (ring 0 is the outer boundary, ring k is hole k - 1; edge i runs
-    /// from point i to point i + 1, the last one closing the ring). Every seam
-    /// is given in both directions, each through the edge of its own `from`
-    /// region. Seam edges are portals; all other edges are walls.
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    struct Seam {
-        from: usize,
-        to: usize,
-        ring: u32,
-        index: u32,
-    }
-
-    /// Regions and the seams joining them: the input of a multi-region floor
-    /// field, laid out like the C++ region graph (`Geometry::RegionGraph2D`).
-    /// One graph can back several fields.
-    #[derive(Clone, Debug, PartialEq)]
-    struct RegionGraph {
-        regions: Vec<Region>,
-        seams: Vec<Seam>,
-    }
-
-    /// The part of an area destination lying in one region: a polygon
-    /// without holes.
-    #[derive(Clone, Debug, PartialEq)]
-    struct AreaPiece {
-        region: usize,
-        outer: Ring,
-    }
-
-    /// Metadata/placement of a region grid.
-    struct GridInfo {
-        origin_x: f64,
-        origin_y: f64,
-        width: u32,
-        height: u32,
-        cell_size: f64,
-    }
-
-    extern "Rust" {
-        type MultiRegionFloorfield;
-
-        /// Floor fields over the regions of `graph`, which is checked first.
-        /// Throws if some walkable cell cannot be reached from the others.
-        /// The field keeps no reference to the graph.
-        fn new_multi_region_floorfield(
-            graph: &RegionGraph,
-            cell_size: f64,
-            wall_influence_radius: f64,
-        ) -> Result<Box<MultiRegionFloorfield>>;
-
-        /// Where `region`'s grid lies; `region_travel_times` is row-major on it.
-        fn region_grid(self: &MultiRegionFloorfield, region: usize) -> Result<GridInfo>;
-        /// The speed field of `region` used by every destination without an
-        /// override there, row-major: positive on walkable cells, 0 on all
-        /// others. Which cells are walkable is fixed by the geometry.
-        fn region_default_speed(self: &MultiRegionFloorfield, region: usize) -> Result<Vec<f64>>;
-        /// Replace the default speed field of `region`: one value per cell,
-        /// row-major, finite and positive on walkable cells; values on other
-        /// cells are ignored. Destinations using it are solved again on their
-        /// next query.
-        fn set_region_default_speed(
-            self: &mut MultiRegionFloorfield,
-            region: usize,
-            values: &[f64],
-        ) -> Result<()>;
-        /// The speed field used to solve this `region` for this destination `dest`.
-        /// If a custom speed field has been set it is returned otherwise the default field is returned.
-        fn region_speed(
-            self: &MultiRegionFloorfield,
-            region: usize,
-            dest: usize,
-        ) -> Result<Vec<f64>>;
-        /// Whether `dest` has a custom speed field in `region`.
-        fn region_has_speed_override(
-            self: &MultiRegionFloorfield,
-            region: usize,
-            dest: usize,
-        ) -> Result<bool>;
-        /// Solve `dest` with `values` in `region` instead of the default
-        /// speed field; same rules for `values` as the default. Other
-        /// destinations are not affected.
-        fn set_region_speed_override(
-            self: &mut MultiRegionFloorfield,
-            region: usize,
-            dest: usize,
-            values: &[f64],
-        ) -> Result<()>;
-        /// Solve `dest` with the default speed field of `region` again.
-        fn clear_region_speed_override(
-            self: &mut MultiRegionFloorfield,
-            region: usize,
-            dest: usize,
-        ) -> Result<()>;
-
-        /// Whether `region_direction` and `travel_time` find a cell for `p`,
-        /// a point of `region`: they throw "not walkable" where this is
-        /// false, and only there.
-        fn region_can_route_from(self: &MultiRegionFloorfield, region: usize, p: Point2d) -> bool;
-
-        /// A destination at `p` in `region`, snapped to the nearest walkable
-        /// cell within two cells. Throws if there is none. Returns its id.
-        #[cxx_name = "add_point_destination"]
-        fn add_point_destination_ffi(
-            self: &mut MultiRegionFloorfield,
-            region: usize,
-            p: Point2d,
-        ) -> Result<usize>;
-        /// One destination made of several polygons, each within one region:
-        /// every walkable cell whose centre lies in a piece is part of it.
-        /// Agents head for whichever piece is nearest in travel time.
-        fn add_area_destination(
-            self: &mut MultiRegionFloorfield,
-            pieces: &[AreaPiece],
-        ) -> Result<usize>;
-        /// Whether `dest` was registered with this field.
-        fn has_destination(self: &MultiRegionFloorfield, dest: usize) -> bool;
-
-        /// Which way to walk from `p` in `region` towards `dest`: a unit
-        /// vector downhill, or the zero vector inside an area destination
-        /// (inside a point destination's cell: towards the point, zero exactly
-        /// on it). Throws where `p` is not routable. Solves the destination on
-        /// first use. The caller tracks which region
-        /// a moving agent is in, also across seams (the geometry does).
-        fn region_direction(
-            self: &mut MultiRegionFloorfield,
-            region: usize,
-            p: Point2d,
-            dest: usize,
-        ) -> Result<Point2d>;
-        /// Travel time from `p` in `region` to `dest`: zero inside it. Solves
-        /// the destination on first use.
-        #[cxx_name = "travel_time"]
-        fn travel_time_ffi(
-            self: &mut MultiRegionFloorfield,
-            region: usize,
-            p: Point2d,
-            dest: usize,
-        ) -> Result<f64>;
-        /// Travel time to `dest` for every cell of `region`'s grid, infinite on
-        /// obstacles. Solves the destination on first use.
-        fn region_travel_times(
-            self: &mut MultiRegionFloorfield,
-            region: usize,
-            dest: usize,
-        ) -> Result<Vec<f64>>;
-        /// The walking direction to `dest` at the centre of every cell of
-        /// `region`'s grid, as `region_direction` gives it there; NaN where
-        /// `region_travel_times` is infinite. Solves the destination on first
-        /// use.
-        fn region_directions(
-            self: &mut MultiRegionFloorfield,
-            region: usize,
-            dest: usize,
-        ) -> Result<Vec<Point2d>>;
-    }
+/// 2-D point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Point2d {
+    pub x: f64,
+    pub y: f64,
 }
 
-// ── Multi-region bridge ─────────────────────────────────────────────────────
-
-fn new_multi_region_floorfield(
-    graph: &RegionGraph,
-    cell_size: f64,
-    wall_influence_radius: f64,
-) -> Result<Box<MultiRegionFloorfield>, MultiRegionError> {
-    let settings = FieldSettings {
-        cell_size,
-        wall_influence_radius,
-    };
-    MultiRegionFloorfield::new(graph, &settings).map(Box::new)
+/// A closed polygon ring, its vertices in order; the closing vertex is not
+/// repeated.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ring {
+    pub points: Vec<Point2d>,
 }
 
+/// One walkable region: a polygon with holes. Boundaries run
+/// counterclockwise, holes clockwise, so the region lies left of every
+/// edge.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Region {
+    pub outer: Ring,
+    pub holes: Vec<Ring>,
+}
+
+/// Region `from` opens into region `to` through edge `index` of its ring
+/// `ring` (ring 0 is the outer boundary, ring k is hole k - 1; edge i runs
+/// from point i to point i + 1, the last one closing the ring). Every seam
+/// is given in both directions, each through the edge of its own `from`
+/// region. Seam edges are portals; all other edges are walls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seam {
+    pub from: usize,
+    pub to: usize,
+    pub ring: u32,
+    pub index: u32,
+}
+
+/// Regions and the seams joining them: the input of a multi-region floor
+/// field, laid out like the region graph of the simulator's geometry.
+/// One graph can back several fields.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegionGraph {
+    pub regions: Vec<Region>,
+    pub seams: Vec<Seam>,
+}
+
+/// The part of an area destination lying in one region: a polygon
+/// without holes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AreaPiece {
+    pub region: usize,
+    pub outer: Ring,
+}
+
+/// Metadata/placement of a region grid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridInfo {
+    pub origin_x: f64,
+    pub origin_y: f64,
+    pub width: u32,
+    pub height: u32,
+    pub cell_size: f64,
+}
+
+/// Access to a field per region, in f64. Speeds and travel times are stored as
+/// f32.
 impl MultiRegionFloorfield {
-    fn region_grid(&self, region: usize) -> Result<GridInfo, MultiRegionError> {
+    /// Where `region`'s grid lies; `region_travel_times` is row-major on it.
+    pub fn region_grid(&self, region: usize) -> Result<GridInfo, MultiRegionError> {
         let g = self.grid(region)?;
         Ok(GridInfo {
             origin_x: g.origin[0],
@@ -235,11 +101,18 @@ impl MultiRegionFloorfield {
         })
     }
 
-    fn region_default_speed(&self, region: usize) -> Result<Vec<f64>, MultiRegionError> {
+    /// The speed field of `region` used by every destination without an
+    /// override there, row-major: positive on walkable cells, 0 on all
+    /// others. Which cells are walkable is fixed by the geometry.
+    pub fn region_default_speed(&self, region: usize) -> Result<Vec<f64>, MultiRegionError> {
         Ok(widen(self.default_speed(region)?))
     }
 
-    fn set_region_default_speed(
+    /// Replace the default speed field of `region`: one value per cell,
+    /// row-major, finite and positive on walkable cells; values on other
+    /// cells are ignored. Destinations using it are solved again on their
+    /// next query.
+    pub fn set_region_default_speed(
         &mut self,
         region: usize,
         values: &[f64],
@@ -247,11 +120,14 @@ impl MultiRegionFloorfield {
         self.set_default_speed(region, &narrow(values))
     }
 
-    fn region_speed(&self, region: usize, dest: usize) -> Result<Vec<f64>, MultiRegionError> {
+    /// The speed field used to solve this `region` for this destination `dest`.
+    /// If a custom speed field has been set it is returned otherwise the default field is returned.
+    pub fn region_speed(&self, region: usize, dest: usize) -> Result<Vec<f64>, MultiRegionError> {
         Ok(widen(self.speed(region, dest)?))
     }
 
-    fn region_has_speed_override(
+    /// Whether `dest` has a custom speed field in `region`.
+    pub fn region_has_speed_override(
         &self,
         region: usize,
         dest: usize,
@@ -259,7 +135,10 @@ impl MultiRegionFloorfield {
         self.has_speed_override(region, dest)
     }
 
-    fn set_region_speed_override(
+    /// Solve `dest` with `values` in `region` instead of the default
+    /// speed field; same rules for `values` as the default. Other
+    /// destinations are not affected.
+    pub fn set_region_speed_override(
         &mut self,
         region: usize,
         dest: usize,
@@ -268,7 +147,8 @@ impl MultiRegionFloorfield {
         self.set_speed_override(region, dest, &narrow(values))
     }
 
-    fn clear_region_speed_override(
+    /// Solve `dest` with the default speed field of `region` again.
+    pub fn clear_region_speed_override(
         &mut self,
         region: usize,
         dest: usize,
@@ -276,19 +156,20 @@ impl MultiRegionFloorfield {
         self.clear_speed_override(region, dest)
     }
 
-    fn region_can_route_from(&self, region: usize, p: Point2d) -> bool {
+    /// Whether `region_direction` and `region_travel_time` find a cell for `p`,
+    /// a point of `region`: they fail with "not walkable" where this is
+    /// false, and only there.
+    pub fn region_can_route_from(&self, region: usize, p: Point2d) -> bool {
         self.can_route_from(region, p.x, p.y)
     }
 
-    fn add_point_destination_ffi(
-        &mut self,
-        region: usize,
-        p: Point2d,
-    ) -> Result<usize, MultiRegionError> {
-        self.add_point_destination(region, p.x, p.y)
-    }
-
-    fn region_direction(
+    /// Which way to walk from `p` in `region` towards `dest`: a unit
+    /// vector downhill, or the zero vector inside an area destination
+    /// (inside a point destination's cell: towards the point, zero exactly
+    /// on it). Fails where `p` is not routable. Solves the destination on
+    /// first use. The caller tracks which region
+    /// a moving agent is in, also across seams (the geometry does).
+    pub fn region_direction(
         &mut self,
         region: usize,
         p: Point2d,
@@ -298,7 +179,9 @@ impl MultiRegionFloorfield {
         Ok(Point2d { x, y })
     }
 
-    fn travel_time_ffi(
+    /// Travel time from `p` in `region` to `dest`: zero inside it. Solves
+    /// the destination on first use.
+    pub fn region_travel_time(
         &mut self,
         region: usize,
         p: Point2d,
@@ -307,7 +190,9 @@ impl MultiRegionFloorfield {
         self.travel_time(region, p.x, p.y, dest).map(f64::from)
     }
 
-    fn region_travel_times(
+    /// Travel time to `dest` for every cell of `region`'s grid, infinite on
+    /// obstacles. Solves the destination on first use.
+    pub fn region_travel_times(
         &mut self,
         region: usize,
         dest: usize,
@@ -315,7 +200,11 @@ impl MultiRegionFloorfield {
         Ok(widen(&self.travel_times(region, dest)?))
     }
 
-    fn region_directions(
+    /// The walking direction to `dest` at the centre of every cell of
+    /// `region`'s grid, as `region_direction` gives it there; NaN where
+    /// `region_travel_times` is infinite. Solves the destination on first
+    /// use.
+    pub fn region_directions(
         &mut self,
         region: usize,
         dest: usize,
@@ -328,12 +217,12 @@ impl MultiRegionFloorfield {
     }
 }
 
-/// Speeds and travel times are stored as f32 and cross the bridge as f64.
+/// Speeds and travel times are stored as f32 and handed out as f64.
 fn widen(values: &[f32]) -> Vec<f64> {
     values.iter().map(|&v| f64::from(v)).collect()
 }
 
-/// A speed from C++ outside the f32 range becomes infinite or 0, which
+/// A speed outside the f32 range becomes infinite or 0, which
 /// `checked_speed` rejects.
 fn narrow(values: &[f64]) -> Vec<f32> {
     values.iter().map(|&v| v as f32).collect()
@@ -347,8 +236,10 @@ pub(crate) mod test_support {
     pub fn ring(xy: &[f64]) -> Ring {
         Ring {
             points: xy
-                .chunks_exact(2)
-                .map(|c| Point2d { x: c[0], y: c[1] })
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[x, y]| Point2d { x, y })
                 .collect(),
         }
     }
@@ -393,8 +284,21 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
+    use super::multi_region::FieldSettings;
     use super::test_support::*;
     use super::*;
+
+    fn floorfield(
+        graph: &RegionGraph,
+        cell_size: f64,
+        wall_influence_radius: f64,
+    ) -> Result<MultiRegionFloorfield, MultiRegionError> {
+        let settings = FieldSettings {
+            cell_size,
+            wall_influence_radius,
+        };
+        MultiRegionFloorfield::new(graph, &settings)
+    }
 
     fn pt(x: f64, y: f64) -> Point2d {
         Point2d { x, y }
@@ -408,13 +312,13 @@ mod tests {
     }
 
     /// A single walkable polygon is a graph with one region and no seams.
-    fn room() -> Box<MultiRegionFloorfield> {
+    fn room() -> MultiRegionFloorfield {
         // 20 x 10 room, 0.25 m cells.
         let graph = RegionGraph {
             regions: vec![region(rect(0.0, 0.0, 20.0, 10.0))],
             seams: vec![],
         };
-        new_multi_region_floorfield(&graph, 0.25, 0.5).unwrap()
+        floorfield(&graph, 0.25, 0.5).unwrap()
     }
 
     #[test]
@@ -499,7 +403,7 @@ mod tests {
             seams: join(0, 1, 1, 3).to_vec(),
         };
 
-        let mut ff = new_multi_region_floorfield(&graph, 0.25, 0.5).unwrap();
+        let mut ff = floorfield(&graph, 0.25, 0.5).unwrap();
         assert!(ff.seam_pair_count(0) > 0 && ff.seam_pair_count(1) > 0);
         assert!(ff.region_can_route_from(1, pt(9.0, 3.0)));
 

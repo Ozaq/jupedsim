@@ -46,7 +46,7 @@ __pycache__/
 /build*
 
 # Rust build artifacts
-/libfloorfield/target/
+/target/
 
 # doc-split theme fixture and website build output
 /jupedsim.org/theme/tests/_build/

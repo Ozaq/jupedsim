@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+[workspace]
+resolver = "3"
+members = ["libfloorfield"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.88"
+license = "LGPL-3.0-or-later"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+# Ported formulas keep the shape and the operation order of the C++.
+suboptimal_flops = "allow"
+too_many_arguments = "allow"
+many_single_char_names = "allow"
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+# Panics must unwind: the Python bindings turn them into exceptions.
+panic = "unwind"
+
+# Tests of the simulator step many agents; unoptimised they take minutes.
+[profile.dev]
+opt-level = 1

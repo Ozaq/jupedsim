@@ -20,7 +20,7 @@
 
 use crate::{Region, Ring};
 use geo::{BoundingRect, Contains, Coord, InteriorPoint, Line, LineString, Point, Polygon};
-use rstar::{PointDistance, RTreeObject, AABB};
+use rstar::{AABB, PointDistance, RTreeObject};
 use std::collections::HashSet;
 
 /// Placement of a floor-field grid in world coordinates.
@@ -201,11 +201,7 @@ pub fn upwind_gradient(grid: &GridParams, row: i32, col: i32, tt: &[f32]) -> (f6
             return tc;
         }
         let v = f64::from(tt[r as usize * grid.width as usize + c as usize]);
-        if v.is_infinite() {
-            tc
-        } else {
-            v
-        }
+        if v.is_infinite() { tc } else { v }
     };
     let slope = |lower_index: f64, higher_index: f64| {
         if higher_index < tc && higher_index <= lower_index {
