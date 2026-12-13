@@ -103,14 +103,12 @@ fn formats_payload() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn formats_agent_with_custom_model_state() {
     let agent = make_agent(&flat_square(), CustomModelState::new("custom state"));
     assert!(agent.to_string().ends_with(", state=custom state]"));
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn runs_through_operational_decision_system() {
     let room = flat_square();
     let mut agents = AgentGenerations::new();

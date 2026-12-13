@@ -9,7 +9,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const TOPICS: &[&str] = &["polygon", "predicates", "surface"];
+const TOPICS: &[&str] = &[
+    "edge_clearance",
+    "mesh_processing",
+    "polygon",
+    "predicates",
+    "shortest_path",
+    "surface",
+    "triangulation",
+    "visibility",
+];
+
+/// Headers shared by several topics.
+const COMMON_HEADERS: &[&str] = &["kernels", "rings"];
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo"));
@@ -51,6 +63,9 @@ fn main() {
         for extension in ["rs", "hpp", "cpp"] {
             println!("cargo::rerun-if-changed=src/{topic}.{extension}");
         }
+    }
+    for header in COMMON_HEADERS {
+        println!("cargo::rerun-if-changed=src/{header}.hpp");
     }
 }
 

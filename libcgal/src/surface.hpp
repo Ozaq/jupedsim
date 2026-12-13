@@ -22,7 +22,7 @@ using Mesh = CGAL::Surface_mesh<Epick::Point_3>;
 using AABBTree =
     CGAL::AABB_tree<CGAL::AABB_traits_3<Epick, CGAL::AABB_face_graph_triangle_primitive<Mesh>>>;
 
-/// Assembles a Surface one triangle at a time.
+/// Assembles a Surface one face at a time.
 class SurfaceBuilder
 {
     Mesh _mesh{};
@@ -31,7 +31,8 @@ public:
     std::uint32_t add_vertex(Point3 point);
     /// @return Index of the new face, the null index if the face does not fit.
     /// @throws std::out_of_range for an unknown vertex.
-    std::uint32_t add_face(std::uint32_t v0, std::uint32_t v1, std::uint32_t v2);
+    /// @throws std::invalid_argument for less than three vertices.
+    std::uint32_t add_face(rust::Slice<const std::uint32_t> vertices);
     Mesh& mesh() { return _mesh; }
 };
 
@@ -42,6 +43,7 @@ class Surface
     AABBTree _aabb_tree;
 
 public:
+    /// @throws std::invalid_argument if a face is not a triangle.
     explicit Surface(Mesh mesh);
     // The tree refers to the mesh.
     Surface(const Surface& other) = delete;

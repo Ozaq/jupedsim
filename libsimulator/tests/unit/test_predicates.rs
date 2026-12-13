@@ -47,3 +47,20 @@ fn points_in_space() {
     assert!(!collinear(a, b, p(2., 0., 1. + f64::EPSILON)));
     assert!(!collinear(a, b, c));
 }
+
+#[test]
+fn nan_gives_what_cgal_gives() {
+    use Orientation::*;
+    let turn = |q: (f64, f64), r: (f64, f64)| {
+        orientation(
+            Point::new(0., 0.),
+            Point::new(q.0, q.1),
+            Point::new(r.0, r.1),
+        )
+    };
+    let nan = f64::NAN;
+    assert_eq!(turn((nan, 1.), (0., 1.)), Counterclockwise);
+    assert_eq!(turn((0., 1.), (nan, 1.)), Collinear);
+    assert_eq!(turn((1., nan), (1., 0.)), Clockwise);
+    assert_eq!(turn((nan, nan), (0., 1.)), Counterclockwise);
+}

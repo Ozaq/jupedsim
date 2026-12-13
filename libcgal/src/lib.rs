@@ -8,10 +8,16 @@
 //! C++ lies next to it in a `.hpp` and a `.cpp` of the same name. Plain data crosses the bridge,
 //! except for opaque handles such as [`Surface`].
 
+pub mod edge_clearance;
+pub mod mesh_processing;
 pub mod polygon;
 pub mod predicates;
+pub mod shortest_path;
 pub mod surface;
+pub mod triangulation;
+pub mod visibility;
 
+pub use shortest_path::ShortestPathTree;
 pub use surface::{Surface, SurfaceBuilder};
 
 /// A C++ exception, with the text of its `what()`.

@@ -67,7 +67,6 @@ fn assert_near(a: f64, b: f64) {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn walking_the_step_lands_where_dead_reckoning_says() {
     let geo = flat_square().geometry;
     let mut agents = AgentGenerations::new();
@@ -91,7 +90,6 @@ fn walking_the_step_lands_where_dead_reckoning_says() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn it_stays_on_the_sheet_over_many_steps() {
     const DT: f64 = 0.1;
     const STEPS: i32 = 20;
@@ -164,7 +162,6 @@ impl Crowd {
 
 /// Also when agents came or left since the step before.
 #[test]
-#[ignore = "needs the geometry"]
 fn every_step_starts_from_the_agents_it_is_given() {
     let mut crowd = Crowd {
         room: flat_square(),

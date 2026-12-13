@@ -366,7 +366,6 @@ fn with_same_nans(line: &str) -> String {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn models_do_what_they_did_in_cpp() {
     let text = match env::var("JPS_MODEL_VECTORS") {
         Ok(path) => fs::read_to_string(path).unwrap(),
