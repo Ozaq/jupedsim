@@ -215,8 +215,12 @@ impl<'a> AgentView<'a> {
     /// Whether `neighbor` can be seen from here. In practice whether the direct path to the
     /// neighbor can be walked on the surface.
     pub fn no_geometry_between(&self, neighbor: &NeighborView<'_>) -> Result<bool> {
-        self.world
-            .no_geometry_between(&self.agent.location, neighbor.location)
+        self.can_see(neighbor.location)
+    }
+
+    /// The same for the place of a neighbor, see [`NeighborView::location`].
+    pub fn can_see(&self, place: &Location) -> Result<bool> {
+        self.world.no_geometry_between(&self.agent.location, place)
     }
 
     /// Wall segments within `distance` of the agent, relative to it. They are turned into

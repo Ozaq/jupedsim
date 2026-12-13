@@ -76,6 +76,9 @@ set(PKG_SRC ${CMAKE_SOURCE_DIR}/python_modules/jupedsim/jupedsim)
 # developer mode); such copies are refreshed on the next configure only.
 file(GLOB_RECURSE PKG_FILES CONFIGURE_DEPENDS RELATIVE ${PKG_SRC} ${PKG_SRC}/*)
 list(FILTER PKG_FILES EXCLUDE REGEX "(^|/)__pycache__/")
+# The Rust module and its stubs: this build makes its own, and would write the
+# stubs through the link into the source tree.
+list(FILTER PKG_FILES EXCLUDE REGEX "^pyjupedsim\\.")
 # Drop links whose source file was deleted; the glob above re-runs this
 # configure step when files are removed. Stale links would otherwise stay
 # importable-looking and break tools that walk the stage (the docs build).

@@ -1,15 +1,6 @@
 [build-system]
-requires = [
-    "scikit-build-core>=1.1",
-    # Stubs are generated during the build, see python_bindings_jupedsim/CMakeLists.txt
-    "pybind11-stubgen>=3.0,<4",
-    # pybind11-stubgen imports shapely to resolve the shapely.Polygon annotation
-    "shapely>=2.0",
-    # pybind11-stubgen imports the jupedsim package, which imports the HDF5 writer
-    "h5py~=3.11",
-    "hdf5plugin~=7.0",
-]
-build-backend = "scikit_build_core.build"
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
 
 [project]
 name = "jupedsim"
@@ -34,8 +25,7 @@ classifiers = [
     "Operating System :: Unix",
     "Operating System :: MacOS",
     "Natural Language :: English",
-    "Programming Language :: C++",
-    "Programming Language :: C",
+    "Programming Language :: Rust",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
@@ -64,66 +54,27 @@ Documentation = "https://www.jupedsim.org"
 Source = "https://github.com/PedestrianDynamics/jupedsim"
 Tracker = "https://github.com/PedestrianDynamics/jupedsim/issues"
 
-[tool.scikit-build]
-minimum-version = "build-system.requires"
-cmake.version = ">=3.22"
-cmake.build-type = "Release"
-wheel.packages = { jupedsim = "python_modules/jupedsim/jupedsim" }
-install.components = ["python"]
-sdist.inclusion-mode = "explicit"
-sdist.include = [
-    "/CMakeLists.txt",
-    "/pyproject.toml",
-    "/README.md",
-    "/pypi-readme.md",
-    "/LICENSE",
-    "/cmake_modules/",
-    "/cmake_templates/",
-    "/libcommon/",
-    "/libfloorfield/",
-    "/libsimulator/",
-    "/python_bindings_jupedsim/",
-    "/python_modules/jupedsim/",
-    "/third-party/",
+[tool.maturin]
+# The version is that of this crate.
+manifest-path = "python_bindings_jupedsim/Cargo.toml"
+module-name = "jupedsim.pyjupedsim"
+python-source = "python_modules/jupedsim"
+# Cargo.lock is authoritative.
+locked = true
+include = [
+    # libcgal compiles C++ over these headers.
+    { path = "third-party/boost-1.91.0/**/*", format = "sdist" },
+    { path = "third-party/cgal/*/include/**/*", format = "sdist" },
+    { path = "third-party/cgal/LICENSE*", format = "sdist" },
+    { path = "third-party/cgal/LICENSES/**/*", format = "sdist" },
 ]
-sdist.exclude = [
-    "/libfloorfield/target/",
-    "/python_modules/jupedsim/tests/",
-    "__pycache__/",
-    ".git",
-    "*.pdf",
-    "*.html",
-    "*.off",
-    "*.png",
-    "*.dat",
-    "*.bff",
-    "/third-party/**/examples/",
-    "/third-party/**/doc/",
-    "/third-party/**/test/",
-    "/third-party/**/benchmark/",
-    "/third-party/**/demo/",
-    "/third-party/**/Data/data/",
-    "/third-party/**/Documentation/",
-    "/third-party/**/tests/",
-    "/third-party/**/docs/",
-    "/third-party/**/Maintenance/",
-    "/third-party/**/.github/",
-    "/third-party/**/testbed/",
-    "/third-party/**/unittest/",
+exclude = [
+    "**/__pycache__/**",
+    # The C++ implementation, which lies next to the crates.
+    { path = "libsimulator/{src,test,benchmark}/**/*.{cpp,hpp}", format = "sdist" },
+    { path = "python_bindings_jupedsim/**/*.{cpp,hpp}", format = "sdist" },
+    { path = "**/CMakeLists.txt", format = "sdist" },
 ]
-messages.after-failure = """
-Building JuPedSim from source failed. The output above names the missing
-prerequisite and how to install it. If you only want to use JuPedSim, install
-a prebuilt wheel instead:
-    pip install --only-binary=jupedsim jupedsim
-Building from source: https://github.com/PedestrianDynamics/jupedsim#building-from-source
-"""
-
-[[tool.dynamic-metadata]]
-provider = "scikit_build_core.metadata.regex"
-field = "version"
-input = "CMakeLists.txt"
-regex = 'project\(JuPedSim\s+VERSION\s+(?P<value>[0-9]+\.[0-9]+\.[0-9]+)'
 
 [tool.pytest.ini_options]
 # Tests marked slow (minutes) only run on request: -m slow, or

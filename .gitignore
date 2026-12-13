@@ -47,6 +47,9 @@ __pycache__/
 
 # Rust build artifacts
 /target/
+# maturin develop
+/python_modules/jupedsim/jupedsim/pyjupedsim.*.so
+/python_modules/jupedsim/jupedsim/pyjupedsim*.pyd
 
 # doc-split theme fixture and website build output
 /jupedsim.org/theme/tests/_build/

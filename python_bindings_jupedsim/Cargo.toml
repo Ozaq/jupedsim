@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+[package]
+name = "pyjupedsim"
+version = "2.0.0"
+description = "The Python bindings of the JuPedSim simulator core"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+
+[lib]
+name = "pyjupedsim"
+path = "lib.rs"
+crate-type = ["cdylib"]
+# The module needs a Python interpreter; python_modules/jupedsim/tests test it.
+test = false
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+atomic_refcell = "0.1"
+numpy = "0.30"
+pyo3 = "0.30.1"
+simulator = { path = "../libsimulator" }

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 [workspace]
 resolver = "3"
-members = ["libcgal", "libfloorfield", "libsimulator"]
+members = ["libcgal", "libfloorfield", "libsimulator", "python_bindings_jupedsim"]
 
 [workspace.package]
 edition = "2024"
