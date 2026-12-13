@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+use std::collections::BTreeSet;
+
+use simulator::{
+    kernel::Point,
+    neighborhood_search::{Located, NeighborhoodSearch},
+};
+
+/// Stands in for an agent: of a stored value the grid only ever asks where it is in plan, and
+/// building a real one would need a geometry this test has no use for.
+struct ValueWithPos(f64, f64, i32);
+
+impl Located for ValueWithPos {
+    fn xy(&self) -> Point {
+        Point::new(self.0, self.1)
+    }
+}
+
+/// The values of the items within `radius` of the origin.
+fn values_in_range(items: &[ValueWithPos], radius: f64) -> BTreeSet<i32> {
+    let mut neighborhood = NeighborhoodSearch::new(3.0);
+    neighborhood.update(items);
+    neighborhood
+        .in_range(items, Point::ORIGIN, radius)
+        .map(|item| item.2)
+        .collect()
+}
+
+#[test]
+fn returns_empty_on_empty() {
+    assert_eq!(values_in_range(&[], 10.0), BTreeSet::new());
+}
+
+#[test]
+fn returns_one_value_in_range() {
+    let items = [ValueWithPos(0., 0., 1)];
+    assert_eq!(values_in_range(&items, 10.0), BTreeSet::from([1]));
+}
+
+#[test]
+fn returns_multiple_values_in_range() {
+    let items = [ValueWithPos(0., 0., 1), ValueWithPos(0., 0., 0)];
+    assert_eq!(values_in_range(&items, 10.0), BTreeSet::from([0, 1]));
+}
+
+#[test]
+fn returns_values_from_different_internal_grid_cells() {
+    let items = [
+        ValueWithPos(0., 0., 1),
+        ValueWithPos(-3., 0., 0),
+        ValueWithPos(4., 4., 6),
+    ];
+    assert_eq!(values_in_range(&items, 10.0), BTreeSet::from([0, 1, 6]));
+}
+
+#[test]
+fn rejectes_values_in_grid_cells_too_far_away() {
+    let items = [
+        ValueWithPos(0., 0., 1),
+        ValueWithPos(-3., 0., 0),
+        ValueWithPos(4., 4., 6),
+        ValueWithPos(10., 10., 7),
+    ];
+    assert_eq!(values_in_range(&items, 10.0), BTreeSet::from([0, 1, 6]));
+}
+
+#[test]
+fn rejects_values_from_selected_grid_thatare_too_far_away() {
+    let items = [
+        ValueWithPos(0., 0., 1),
+        ValueWithPos(0.5, 0.5, 2),
+        ValueWithPos(0.4, 0.4, 3),
+    ];
+    let radius = 0.41 * 2.0_f64.sqrt();
+    assert_eq!(values_in_range(&items, radius), BTreeSet::from([1, 3]));
+}
+
+#[test]
+fn returns_value_exactly_distance_away_from_query_point() {
+    let items = [ValueWithPos(1., 0., 1)];
+    assert_eq!(values_in_range(&items, 1.0), BTreeSet::from([1]));
+}
+
+/// Not in the C++ suite. Models sum over neighbors, so their order decides the last bits.
+#[test]
+fn order_is_by_column_row_and_then_position_in_the_slice() {
+    let items = [
+        ValueWithPos(4., 4., 0),
+        ValueWithPos(1., 1., 1),
+        ValueWithPos(4., -4., 2),
+        ValueWithPos(-4., 4., 3),
+        ValueWithPos(-1., -1., 4),
+    ];
+    let mut neighborhood = NeighborhoodSearch::new(3.0);
+    neighborhood.update(&items);
+    let in_order = |items: &[ValueWithPos], neighborhood: &NeighborhoodSearch| -> Vec<i32> {
+        let found = neighborhood.in_range(items, Point::ORIGIN, 6.0);
+        found.map(|item| item.2).collect()
+    };
+    assert_eq!(in_order(&items, &neighborhood), [3, 1, 4, 2, 0]);
+
+    // Adding one gives the same as building the grid anew.
+    let mut items = Vec::from(items);
+    items.push(ValueWithPos(0., 0., 5));
+    neighborhood.add_last(&items);
+    assert_eq!(in_order(&items, &neighborhood), [3, 1, 4, 5, 2, 0]);
+    neighborhood.update(&items);
+    assert_eq!(in_order(&items, &neighborhood), [3, 1, 4, 5, 2, 0]);
+}
