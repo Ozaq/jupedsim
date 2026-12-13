@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use numpy::{
-    Element, PyArray, PyArray2, PyArray3, ToPyArray,
+    Element, PyArray, PyArray2, PyArray3, PyArrayMethods, ToPyArray,
     ndarray::{ArrayView, IntoDimension},
 };
 use pyo3::{
@@ -210,8 +210,13 @@ impl PyTravelTimeGrid {
     #[getter]
     fn directions<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<f64>>> {
         let [height, width] = shape(&self.0.info);
-        let directions: Vec<[f64; 2]> = self.0.directions.iter().map(|d| [d.x, d.y]).collect();
-        array(py, [height, width, 2], directions.as_flattened())
+        let array = PyArray3::zeros(py, [height, width, 2], false);
+        let mut components = array.readwrite();
+        let (cells, _) = components.as_slice_mut()?.as_chunks_mut();
+        for (cell, direction) in cells.iter_mut().zip(&self.0.directions) {
+            *cell = [direction.x, direction.y];
+        }
+        Ok(array)
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
