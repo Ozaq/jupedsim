@@ -27,22 +27,9 @@ pub fn clamp<T: PartialOrd>(value: T, low: T, high: T) -> T {
     }
 }
 
-// ok that is not perfect. For a profound discussion see
-// http://randomascii.wordpress.com/2012/02/25/comparing-floating-point-numbers-2012-edition/
-pub fn almost_equal(a: f64, b: f64, eps: f64) -> bool {
-    (a - b).abs() < eps
-}
-
 /// Determines the sign of the number `x`: -1 if `x` is negative, else 1.
 pub fn sign(x: f64) -> f64 {
     if x < 0.0 { -1.0 } else { 1.0 }
-}
-
-/// <http://en.wikipedia.org/wiki/Sigmoid_function>
-///
-/// `b` is negative, `a` is positive.
-pub fn sigmoid(a: f64, b: f64, x: f64) -> f64 {
-    a / (1.0 + (b * x).exp())
 }
 
 // thanks to Sean Curtis
@@ -64,16 +51,6 @@ pub fn hermite_interp(t: f64, x1: f64, x2: f64, y1: f64, y2: f64, dy1: f64, dy2:
     let left = y1 * h1 + dy1 * h3 * scale;
     let right = y2 * h2 + dy2 * h4 * scale;
     left + right
-}
-
-/// Principal cubic root of a complex number, given and returned as (real, imaginary).
-pub fn c_cbrt((a, b): (f64, f64)) -> (f64, f64) {
-    let r = (a * a + b * b).sqrt();
-    let phi = b.atan2(a) / 3.0;
-    let rn = r.cbrt();
-    let s = phi.sin();
-    // The terms of rn * cos(phi) + i * rn * s in complex arithmetic.
-    (0.0 * rn * s + rn * phi.cos(), rn * s)
 }
 
 pub fn mollify_e0(

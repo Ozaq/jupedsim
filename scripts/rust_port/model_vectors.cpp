@@ -38,6 +38,13 @@
 
 namespace
 {
+/// The text of a std::bad_variant_access is up to the standard library. This is libc++'s.
+const char* text_of(const std::exception& error)
+{
+    const bool is_wrong_variant = dynamic_cast<const std::bad_variant_access*>(&error) != nullptr;
+    return is_wrong_variant ? "bad_variant_access" : error.what();
+}
+
 struct Room {
     std::vector<std::vector<Point>> rings;
     /// Where agents start.
@@ -142,7 +149,7 @@ void write_part(int max_agents, int steps)
             agents.current().push_back(std::move(agent));
             neighborhood_search.update(agents.current());
         } catch(const std::exception& error) {
-            std::printf("E %s\n", error.what());
+            std::printf("E %s\n", text_of(error));
         }
     }
     const auto add_unchecked = [&](const char* name, GenericAgent agent) {
@@ -213,7 +220,7 @@ void write_part(int max_agents, int steps)
                 std::printf("\n");
             });
         } catch(const std::exception& error) {
-            std::printf("E %s\n", error.what());
+            std::printf("E %s\n", text_of(error));
             return;
         }
         neighborhood_search.update(agents.current());

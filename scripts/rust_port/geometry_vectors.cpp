@@ -1148,21 +1148,29 @@ void parts()
     for(std::size_t i = pick(12); i > 0; --i) {
         segments.push_back(any_segment(family));
     }
+    // On a grid line, std::sort gets a NaN. With that, it loses cells of long segments. How long
+    // depends on when it stops sorting by insertion.
+#ifdef _LIBCPP_VERSION
+    constexpr double sorted_by_insertion = 400;
+#else
+    constexpr double sorted_by_insertion = 40;
+#endif
+    const auto loses_cells = [](const LineSegment& s) {
+        const auto is_on_grid_line = [](double a, double b) {
+            return a == b && std::fmod(a, cell_extend) == 0;
+        };
+        return (is_on_grid_line(s.p1.x(), s.p2.x()) || is_on_grid_line(s.p1.y(), s.p2.y())) &&
+               distance(s.p1, s.p2) > sorted_by_insertion;
+    };
+    const bool has_gaps = std::any_of(segments.begin(), segments.end(), loses_cells);
     const SegmentGrid grid{segments};
     Words command{};
     command << "grid" << segments;
     answer(command, [&](Words& words) { words << grid.segments().size(); });
     for(int i = 0; i < 6; ++i) {
         const LineSegment s = any_segment(family);
-        // On a grid line, std::sort gets a NaN. With that, it loses cells of long segments.
-        const auto is_on_grid_line = [](double a, double b) {
-            return a == b && std::fmod(a, cell_extend) == 0;
-        };
-        const bool is_undefined =
-            (is_on_grid_line(s.p1.x(), s.p2.x()) || is_on_grid_line(s.p1.y(), s.p2.y())) &&
-            distance(s.p1, s.p2) > 400;
         answer(Words{} << "cells" << s, [&](Words& words) {
-            if(is_undefined) {
+            if(loses_cells(s)) {
                 words << "!undefined";
                 return;
             }
@@ -1173,7 +1181,13 @@ void parts()
                 words << static_cast<std::int64_t>(cell.x()) << static_cast<std::int64_t>(cell.y());
             }
         });
-        answer(Words{} << "crosses" << s, [&](Words& words) { words << grid.intersects_any(s); });
+        answer(Words{} << "crosses" << s, [&](Words& words) {
+            if(has_gaps || loses_cells(s)) {
+                words << "!undefined";
+                return;
+            }
+            words << grid.intersects_any(s);
+        });
         const double radius = uniform(0, 10);
         answer(Words{} << "around" << s.p1 << radius, [&](Words& words) {
             for(const auto& near : grid.line_segments_in_distance_to(radius, s.p1)) {

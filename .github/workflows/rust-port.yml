@@ -212,6 +212,20 @@ jobs:
           export PYTHONPATH="$PWD/site-rust"
           python rust/scripts/rust_port/golden.py compare cpp.npz rust.npz --timings || true
           python rust/scripts/rust_port/check_parity.py cpp.npz rust.npz
+      - name: Walls that agents see through (C10)
+        run: |
+          PYTHONPATH="$PWD/site-cpp" python rust/scripts/rust_port/see_through_walls.py
+          PYTHONPATH="$PWD/site-rust" python rust/scripts/rust_port/see_through_walls.py
+      # Only to tell failures of the port from those that were there before.
+      - name: Python tests of the C++ version
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        continue-on-error: true
+        run: |
+          python -m pip install --target site-tests pytest~=9.1 mypy~=2.3 types-shapely~=2.1 "plotly>=6" \
+            pandas~=2.2 pedpy~=1.5 scipy~=1.18 joblib~=1.6 nbclient~=0.11 nbformat~=5.11 ipykernel~=7.4
+          cd cpp
+          PYTHONPATH="$(cygpath -w "$PWD/../site-cpp");$(cygpath -w "$PWD/../site-tests")" \
+            python -m pytest -q python_modules/jupedsim/tests/test_vv_runner.py
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

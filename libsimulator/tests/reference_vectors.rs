@@ -19,9 +19,7 @@ use simulator::{
     geometric_functions::intersects,
     kernel::{Point, Point3, Vector, distance, distance_squared, midpoint},
     line_segment::LineSegment,
-    mathematics::{
-        almost_equal, c_cbrt, clamp, hermite_interp, max, min, mollify_e0, sigmoid, sign,
-    },
+    mathematics::{clamp, hermite_interp, max, min, mollify_e0, sign},
     operational_models::agent_rng::AgentRngSeeder,
     polygon::{PolyWithHoles, Polygon, as_wkt},
     predicates::{Orientation, collinear, coplanar, orientation},
@@ -227,12 +225,7 @@ fn check_ellipse(case: &mut Case) {
 
 fn check_math(case: &mut Case) {
     let [a, b, c] = case.doubles();
-    case.check_integer("almost_equal", almost_equal(a, b, 1e-6));
     case.check("sign", sign(a));
-    case.check("sigmoid", sigmoid(a, b, c));
-    let (real, imaginary) = c_cbrt((a, b));
-    case.check("c_cbrt real", real);
-    case.check("c_cbrt imaginary", imaginary);
     case.check("min", min(a, b));
     case.check("max", max(a, b));
     case.check("clamp", clamp(c, min(a, b), max(a, b)));

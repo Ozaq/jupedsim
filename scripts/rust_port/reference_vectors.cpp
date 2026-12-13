@@ -276,9 +276,7 @@ void mathematics(Family family)
     const double a = number(family);
     const double b = number(family);
     const double c = number(family);
-    const auto root = c_cbrt({a, b});
-    Line{"math"} << a << b << c << almost_equal(a, b, 1e-6) << sign(a) << sigmoid(a, b, c)
-                 << root.real() << root.imag() << std::min(a, b) << std::max(a, b)
+    Line{"math"} << a << b << c << sign(a) << std::min(a, b) << std::max(a, b)
                  << std::clamp(c, std::min(a, b), std::max(a, b));
 
     const double x1 = number(usual_family());
