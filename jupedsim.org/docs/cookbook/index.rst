@@ -13,7 +13,7 @@ The page shows the code that matters for the task and the result to expect; the 
     :widths: 25 75
 
     * - :doc:`Basics <basics>`
-      - A minimal simulation, the time step and output rate, log messages and errors.
+      - A minimal simulation, the time step and output rate, several continuations of one state, log messages and errors.
     * - :doc:`Geometry <geometry>`
       - Walkable areas with obstacles, from WKT files, and with several floors.
     * - :doc:`Agents <agents>`
