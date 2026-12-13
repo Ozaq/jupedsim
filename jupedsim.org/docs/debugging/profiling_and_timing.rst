@@ -5,7 +5,7 @@ Profiling and Timing
 ====================
 
 *JuPedSim* provides two complementary instrumentation systems that work on both
-the C++ core and from Python:
+the simulator core and from Python:
 
 * **Timer** — lightweight wall-clock measurement that accumulates elapsed time
   per named region.  Useful for comparing the relative cost of simulation

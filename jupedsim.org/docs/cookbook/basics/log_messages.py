@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Shows: how to receive JuPedSim's log messages.
 
-The C++ core reports debug, info, warning and error messages through
+The simulator core reports debug, info, warning and error messages through
 callbacks. Here they go to Python's ``logging`` module, so they appear
 with the rest of your program's output and can be filtered by level.
 

@@ -2078,7 +2078,7 @@ def enable_tracing() -> None:
     """
     Enable the profiler.
 
-    Starts a tracing session that records events from the C++ core and
+    Starts a tracing session that records events from the simulator core and
     from Python into a temporary trace file. Does nothing if the profiler
     is already enabled.
     """

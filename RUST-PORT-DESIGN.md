@@ -88,7 +88,8 @@ Compile flags for the glue: C++20, `-ffp-contract=off`, `-frounding-math` (GCC),
   -> Result<Vector>, check_model_constraint -> Result<()>, seed_agent_state(&mut self, state)
   -> Result<()> }`.
 - `trait NeighborStateMapper { fn map_to_current_state(&self, &OperationalModelState)
-  -> Result<OperationalModelState> }`. `NeighborView::state` is a `Cow`.
+  -> Result<OperationalModelState> }`. `NeighborView::state` is borrowed or
+  owned.
 - `AgentView<'a>` / `AgentStep<'a>`: borrow world, agent and the mapper. `other_agents_in_range`
   returns a `Result` because a mapper may fail.
 
@@ -96,7 +97,8 @@ Compile flags for the glue: C++20, `-ffp-contract=off`, `-frounding-math` (GCC),
 
 A Python model runs inside `iterate()` and may call reading entry points of the same simulation;
 mutating ones raise `"{} is not allowed while {} is running"`. So `Simulation`'s methods take
-`&self` and its parts live in `RefCell`s, borrowed for as short as possible. While models run, only
+`&self` and its parts live in `AtomicRefCell`s (a
+`RefCell` that threads can share), borrowed for as short as possible. While models run, only
 shared borrows are held; the next generation of agents is moved out of its cell. No `unsafe` for
 this. In PyO3 the class is frozen, never borrowed mutably. Anything C++ allowed during a callback
 that this makes an error is a deviation and goes in the log.

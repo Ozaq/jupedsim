@@ -22,7 +22,7 @@ JuPedSim
 What is JuPedSim
 ================
 
-*JuPedSim* is a Python package with a C++ core to simulate pedestrian dynamics.
+*JuPedSim* is a Python package with a Rust core to simulate pedestrian dynamics.
 This project originally started in 2010 as a C++ based CLI application. However
 looking at how this application was used and abused we decided to rewrite
 *JuPedSim* as a Python package.

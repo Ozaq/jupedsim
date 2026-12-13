@@ -39,7 +39,7 @@ Full script: :download:`time_and_output.py <basics/time_and_output.py>`
 Receive log messages
 ====================
 
-The C++ core of *JuPedSim* reports debug, info, warning and error messages through callbacks.
+The simulator core of *JuPedSim* reports debug, info, warning and error messages through callbacks.
 Here they go to Python's :mod:`logging` module, so they appear with the rest of your program's output and you can filter them by level:
 
 .. literalinclude:: basics/log_messages.py
