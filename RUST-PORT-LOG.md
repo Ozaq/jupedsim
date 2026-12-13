@@ -363,6 +363,11 @@ D9. **Parallel stepping is off by default.** Sweeps already run one process per 
 more threads than cores. The setting will be called `worker_count` as in the C++ draft PR #1734, so that
 both could have the same API.
 
+D10. **I4 is not done.** Generating the Python class of a state from the simulator's table needs a procedural macro,
+since PyO3 wants the signature as a literal, and the docstrings would move into the core. For seven small states
+this is harder to understand than the repetition, and `test_stubs.py` and `test_model_defaults.py` catch what does
+not match.
+
 ### Journal of the improvements
 
 **I2, no invalid states** (opus, 27 min). `RoutingTarget` is either a stage with its route or a location, so
@@ -381,3 +386,14 @@ it to read two numbers. The grid now holds the positions, sorted by column, row 
 with it the results stay the same. One sorted list replaces hash table and the special case for huge radii. Whole
 simulations with 1000 agents need 3 to 12 % fewer instructions, the models alone 13 to 18 % fewer cycles.
 The C++ draft PR #1730 has the same idea but another order of the cells, so its results differ in the last bits.
+
+**I1, typed models** (opus, 69 min). A model implements `Model` with its own type of state and contains no casts; the
+states of neighbors are checked where they are collected. A state is a table, 16 lines instead of 49 for the
+social force model. "How to add an operational model" in CONTRIBUTING.md goes with an example model that is compiled and
+tested. Allowed ranges did not go into the table: their order differs from that of the fields, and one
+bound depends on another field. On the way, sharing code between two branches of the neighbor loop cost up to 16 % more cycles
+although it took fewer instructions; a comment warns about it.
+
+State after I1, I2, I3 and the neighborhood search, measured on a quiet machine: 0.60 (centrifugal force) to 0.67
+(motivation) of the cycles of the C++ per step, 1000 agents, one thread. 565 Rust tests, 1437 Python
+tests, golden scenarios identical.
