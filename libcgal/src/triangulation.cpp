@@ -3,7 +3,6 @@
 
 #include "cgal-glue/src/kernels.hpp"
 #include "cgal-glue/src/rings.hpp"
-#include "cgal-glue/src/triangulation.rs.h"
 
 #include <CGAL/Constrained_Delaunay_triangulation_2.h>
 #include <CGAL/Constrained_triangulation_2.h>
@@ -11,9 +10,10 @@
 #include <CGAL/Triangulation_data_structure_2.h>
 #include <CGAL/Triangulation_vertex_base_2.h>
 #include <CGAL/mark_domain_in_triangulation.h>
+#include <rust/cxx.h>
 
-#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <unordered_map>
 #include <vector>
 

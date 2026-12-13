@@ -2,7 +2,13 @@
 #include "cgal-glue/src/shortest_path.hpp"
 
 #include "cgal-glue/src/shortest_path.rs.h"
+#include "cgal-glue/src/surface.hpp"
+#include "cgal-glue/src/surface.rs.h"
 
+#include <rust/cxx.h>
+
+#include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 

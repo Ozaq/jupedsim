@@ -4,8 +4,11 @@
 #include "cgal-glue/src/surface.rs.h"
 
 #include <CGAL/boost/graph/helpers.h>
+#include <rust/cxx.h>
 
+#include <cstdint>
 #include <iterator>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 #include <variant>

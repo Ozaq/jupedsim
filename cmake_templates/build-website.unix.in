@@ -2,13 +2,19 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 set -euo pipefail
 export JPSCORE_SOURCE_PATH="@PROJECT_SOURCE_DIR@"
-# The stage holds the package with the compiled module and its stubs; the docs
-# document the native types through those stubs. The website tooling package
-# (jupedsim.org/tools) runs uninstalled from the checkout. Arguments are
-# passed on (--no-notebooks, --lenient, --target vv [--vv-results DIR], ...);
-# the script changes to the source directory first, so pass DIR as an
-# absolute path.
-export PYTHONPATH="@PROJECT_BINARY_DIR@/stage:@PROJECT_SOURCE_DIR@/jupedsim.org/tools"
+
+# The docs import the installed jupedsim and document its native types through the
+# stubs that ship with it.
+if ! "@Python_EXECUTABLE@" -c "import jupedsim.pyjupedsim" 2>/dev/null; then
+    echo "jupedsim is not installed for @Python_EXECUTABLE@." >&2
+    echo "Activate its environment and run 'maturin develop --release' in @PROJECT_SOURCE_DIR@." >&2
+    exit 1
+fi
+
+# The website tooling package (jupedsim.org/tools) runs uninstalled from the checkout.
+# Arguments are passed on (--no-notebooks, --lenient, --target vv [--vv-results DIR], ...);
+# the script changes to the source directory first, so pass DIR as an absolute path.
+export PYTHONPATH="@PROJECT_SOURCE_DIR@/jupedsim.org/tools"
 
 echo "Source path ${JPSCORE_SOURCE_PATH}"
 echo "PYTHONPATH=${PYTHONPATH}"

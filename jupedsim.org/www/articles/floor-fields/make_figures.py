@@ -19,7 +19,7 @@ update, prints the numbers the article quotes, and writes
   congestion.png    why agents switch exit areas
   congestion.gif    both runs side by side
 jupedsim is not on PyPI in this version; put a build on the path, e.g.
-    PYTHONPATH=build/stage uv run jupedsim.org/www/articles/floor-fields/make_figures.py
+    PYTHONPATH=python_modules/jupedsim uv run jupedsim.org/www/articles/floor-fields/make_figures.py
 """
 
 from pathlib import Path

@@ -287,7 +287,7 @@ To reproduce them, run it from the root of the repository with a build of *JuPed
 
 .. code:: bash
 
-    PYTHONPATH=<build-dir>/stage uv run jupedsim.org/docs/understanding/model_parameters/make_figures.py
+    PYTHONPATH=python_modules/jupedsim uv run jupedsim.org/docs/understanding/model_parameters/make_figures.py
 
 The script prints the numbers, writes the figures next to itself and the clips to ``_static/model_parameters``.
 It reuses the sweep results stored in ``sweeps.csv``; add ``--sweep`` to run the sweeps again, which takes a few minutes, and ``--clips`` to write the clips again.

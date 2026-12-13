@@ -288,6 +288,6 @@ To reproduce them, run it from the root of the repository with a build of *JuPed
 
 .. code:: bash
 
-    PYTHONPATH=<build-dir>/stage uv run jupedsim.org/docs/understanding/floor_field_pitfalls/make_figures.py
+    PYTHONPATH=python_modules/jupedsim uv run jupedsim.org/docs/understanding/floor_field_pitfalls/make_figures.py
 
 The script prints the numbers and writes the figures next to itself.

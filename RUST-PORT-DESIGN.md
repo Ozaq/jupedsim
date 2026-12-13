@@ -31,7 +31,7 @@ website / V+V / wheel CI workflows.
 |---|---|
 | `cgal-glue` (`libcgal/`) | `cxx` bridge + C++ over CGAL. The only C++ left. No JuPedSim policy beyond what needs exact constructions. |
 | `floorfield` (`libfloorfield/`) | existing crate; the `cxx` bridge goes, it becomes a plain Rust API |
-| `simulator` (`libsimulator/`) | the core; `src/foo.rs` next to the `src/foo.cpp` it replaces until the C++ is deleted |
+| `simulator` (`libsimulator/`) | the core; `src/foo.rs` replaces the `src/foo.cpp` of the C++ version, which is deleted |
 | `pyjupedsim` (`python_bindings_jupedsim/`) | PyO3 `cdylib`, module `jupedsim.pyjupedsim` |
 
 One workspace `Cargo.toml` at the root, `edition = "2024"`, `Cargo.lock` committed.
@@ -45,7 +45,7 @@ exact number depends on its evaluation history, so rearranged code can round dif
 Glue (`cgal-glue`), all plain data across the bridge except one opaque mesh handle:
 - `Surface` (opaque): `Surface_mesh` + AABB tree, built from vertices/triangles; exports halfedge
   tables; `first_hit_below`, `faces_on_vertical_line`; face normals; self intersections;
-  connected components; face insertion that reports a rejected face; reading mesh files.
+  connected components; face insertion that reports a rejected face.
 - `ShortestPathTree` (opaque): sequence tree for one target; returns the traced simplices and
   evaluates a point on an edge. What to do with them (wall clearance) is Rust.
 - exact polygon work: ring simplicity, winding, validity with holes, oriented side of two polygons,

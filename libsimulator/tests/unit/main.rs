@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! The ported GoogleTest suites: one module per C++ file in `test/`, same test names.
+//! The GoogleTest suites of the C++ version, ported: one module per C++ test file, same test names.
 mod geometry_fixtures;
 mod hooked_model;
 mod mesh_fixtures;

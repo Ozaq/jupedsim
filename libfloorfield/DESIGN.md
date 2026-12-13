@@ -2,10 +2,10 @@
 
 > Status: 1st review · Last updated: 19.11.2026 · Authors: Pit Steinbach
 
-Static and dynamic floor fields for JuPedSim routing. The library is a Rust crate (`floorfield`),
-built as a static library and called from C++ through a `cxx` bridge (`floorfield_cxx`).
-In the simulator, `FloorfieldRoutingEngine` (`libsimulator/src/floorfield_routing_engine.*`)
-is its only consumer.
+Static and dynamic floor fields for JuPedSim routing. The library is a Rust crate (`floorfield`).
+In the simulator, `FloorfieldRoutingEngine` (`libsimulator/src/floorfield_routing_engine.rs`)
+is its only consumer. Until the simulator was ported to Rust, it called the crate from C++
+through a `cxx` bridge; sections 3 and 7 still describe that time.
 
 ---
 
@@ -33,7 +33,7 @@ is its only consumer.
 
 | Module | Responsibility |
 |---|---|
-| `lib.rs` | `cxx` bridge: plain input structs shared with C++, and the exposed API |
+| `lib.rs` | plain input structs and the exposed API |
 | `region_graph.rs` | Checks the unchecked C++ input once; reads seam segments and portals off the rings |
 | `geometry.rs` | Grid placement on a shared lattice, speed-field rasterisation, destination cells, upwind gradient |
 | `fsm.rs` | Fast Sweeping Method eikonal solver; can be seeded and can start warm |
@@ -254,7 +254,7 @@ Broken internal invariants come back as an `Internal` error instead of a panic, 
 - **Clear module boundaries.** Each module above does one job, and the solver knows nothing about regions.
 - **Exactness where it matters.** The multi-region result equals the single-grid result, a warm start equals a cold start, and the point-in-region test is exact.
 - **Validation at the edges.** Bad input is rejected before allocation, and nothing panics across the FFI.
-- **Tests encode the numerics.** 69 Rust tests cover the expected first-order error (distance and gradient angle), seeding, warm starts, walls with gaps and seams with holes, speed fields and their invalidation, seam-cell ownership and thin walls. C++ coverage is in `libsimulator/test/test_floorfield.cpp`.
+- **Tests encode the numerics.** 69 Rust tests cover the expected first-order error (distance and gradient angle), seeding, warm starts, walls with gaps and seams with holes, speed fields and their invalidation, seam-cell ownership and thin walls. The tests of the routing engine on top of it are in `libsimulator/tests/unit/test_floorfield.rs`.
 - **Doc comments state contracts, not mechanics.** Preconditions, error cases and conventions (row-major, row 0 at the lowest y, a cell belongs to a polygon if its centre is strictly inside) are written down.
 
 <!-- Add or adjust from team experience. -->
@@ -341,5 +341,5 @@ The direction used to come from a Sobel kernel, which compares the cells on both
 ## 9. References
 
 - H. Zhao, *A fast sweeping method for Eikonal equations*, Math. Comp. 74 (2005).
-- Crate sources: `libfloorfield/src/*.rs`. Bridge consumer: `libsimulator/src/floorfield_routing_engine.cpp`.
+- Crate sources: `libfloorfield/src/*.rs`. Consumer: `libsimulator/src/floorfield_routing_engine.rs`.
 - Related PRs and commits: #1702 (`a41e3c374`), `428715586`, `0d9323ab7`, `49f41a20a`, `75fdf5f43`.

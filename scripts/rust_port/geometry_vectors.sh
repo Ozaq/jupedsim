@@ -6,7 +6,9 @@
 # Usage: geometry_vectors.sh <C++ build directory> <output file>
 #                            [first case] [cases] [questions] [--full] [--wild]
 #
-# The build directory has to hold a release build of the C++ core made with Ninja or Make. The
+# The build directory has to hold a release build of the C++ core made with Ninja or Make. This
+# repository no longer has that core: use ../rust-port-cpp-ref-build, the build of the untouched
+# checkout ../rust-port-cpp-ref. Both are only read. The
 # vectors in libsimulator/tests/data were written without further arguments. --full writes long
 # answers in full, not as hash. --wild asks for values that are huge or not finite. To compare more:
 #

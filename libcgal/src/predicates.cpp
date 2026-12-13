@@ -3,6 +3,9 @@
 
 #include <CGAL/Exact_predicates_inexact_constructions_kernel.h>
 
+#include <array>
+#include <cstdint>
+
 namespace jupedsim::cgal_glue
 {
 using Epick = CGAL::Exact_predicates_inexact_constructions_kernel;

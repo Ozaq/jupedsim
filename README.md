@@ -51,43 +51,50 @@ If you have a question or a problem, please open a new topic in
 
 ## Building from source
 
-Here you have two options.
+The core is written in Rust. Only a small part that wraps
+[CGAL](https://www.cgal.org) is C++, and Cargo compiles it. You need
 
-### With pip
+- a Rust toolchain (`rustc` and `cargo`, >= 1.88),
+- a C++20 compiler (clang, GCC or MSVC),
+- Python 3.12 to 3.14.
 
-You will need a C++20-capable compiler and a Rust toolchain (`rustc` and
-`cargo`, >= 1.88) installed on your system. CMake and Ninja are installed
-automatically if they are missing. Then call `pip install .` in the source
-directory:
+CMake is not needed. The CGAL headers are a git submodule, so fetch it first:
 
 ```bash
+git clone --recurse-submodules https://github.com/PedestrianDynamics/jupedsim.git
 cd jupedsim
-git submodule update --init
+# or, in an existing clone: git submodule update --init
+```
+
+### Install
+
+```bash
 pip install .
 ```
 
-### Compile yourself
+### Develop
 
-You will need a C++20-capable compiler, CMake >= 3.22 as well as a Rust
-toolchain (`rustc` and `cargo`, >= 1.88) installed on your system. Then install
-our Python dependencies via pip. Our Python package dependencies are listed in
-`requirements.txt` in the root of this repository. Now you can generate
-makefiles with CMake, then compile and run the Python library.
+Create and activate a virtual environment, then install the Python
+dependencies and build the package into it. [maturin](https://www.maturin.rs)
+is part of `requirements.txt`.
 
 ```bash
-git -C jupedsim submodule update --init
-pip install -r jupedsim/requirements.txt
-mkdir jupedsim-build
-cd jupedsim-build
-cmake ../jupedsim
-make -j
-source ./environment
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+maturin develop --release
 ```
 
-The last line puts `<build>/stage` on your `PYTHONPATH`. The stage is an
-importable `jupedsim` package: the Python sources (linked from the source
-tree), the compiled module and its type stubs. After every `make`/`ninja`, you
-can use the result from Python right away, without reinstalling.
+`maturin develop` installs `jupedsim` in editable mode. Python files are used
+from the source tree; after a change to Rust or C++ code, run it again. Without
+`--release` the build is unoptimized and slow.
+
+Run the tests:
+
+```bash
+cargo test --release --workspace
+PYTHONPATH=python_modules/jupedsim_examples pytest python_modules/jupedsim/tests python_modules/jupedsim_examples/tests
+```
 
 > [!TIP]
 > Enable automatic recursion into submodules for this repo by calling:
@@ -98,9 +105,3 @@ can use the result from Python right away, without reinstalling.
 
 > [!NOTE]
 > JuPedSim does not build against Python 3.13.4 on Windows.
-
-> [!WARNING]
-> When sourcing `./environment` from the build folder you need to ensure
-> JuPedSim is not installed in the current Python environment. Otherwise there
-> will be erroneous calls to the wrong Python code, resulting in crashes and/or
-> exceptions.

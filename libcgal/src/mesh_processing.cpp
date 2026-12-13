@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "cgal-glue/src/mesh_processing.hpp"
 
-#include "cgal-glue/src/mesh_processing.rs.h"
+#include "cgal-glue/src/surface.hpp"
 
 #include <CGAL/Polygon_mesh_processing/connected_components.h>
 #include <CGAL/Polygon_mesh_processing/orientation.h>
@@ -9,8 +9,13 @@
 #include <CGAL/Polygon_mesh_processing/triangulate_faces.h>
 #include <CGAL/boost/graph/helpers.h>
 #include <boost/property_map/property_map.hpp>
+#include <rust/cxx.h>
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <iterator>
+#include <memory>
 #include <utility>
 #include <vector>
 

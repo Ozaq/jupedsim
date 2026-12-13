@@ -33,9 +33,9 @@ next to it, so the output directory holds only what gets published.
 Each Sphinx project is built in its own ``python -m sphinx`` process: the
 ``conf.py`` files mutate ``sys.path`` and carry myst-nb and autoapi
 state, so they do not share an interpreter. The docs and report builds
-import ``jupedsim``; run this with a ``PYTHONPATH`` that points at the build's
-bindings (the CMake ``website`` targets do that through the generated
-``build-website`` wrapper).
+import ``jupedsim``, which has to be installed (``maturin develop
+--release``). The CMake ``website`` targets run this through the generated
+``build-website`` wrapper.
 """
 
 from __future__ import annotations
