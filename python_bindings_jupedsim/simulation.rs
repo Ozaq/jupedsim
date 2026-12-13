@@ -1,14 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::{
-    any::Any,
-    collections::BTreeMap,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::{Duration, Instant},
-};
+use std::{any::Any, collections::BTreeMap, sync::Arc};
 
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2};
 use pyo3::{
@@ -34,6 +26,7 @@ use crate::{
     conversion::{Arg, Load, argument},
     errors::{call, call_detached, from_exception, invalid_value},
     geometry::PyGeometry,
+    gil_share::GilShare,
     python_model::{PyOperationalModel, PythonModel, SimulationLink},
     routing::{PyFloorfieldOptions, PyLocation, PySpeedGrid, PyTravelTimeGrid, array},
     shared_simulation::SharedSimulation,
@@ -138,12 +131,8 @@ pub struct PySimulation {
     geometry: Py<PyGeometry>,
     /// Whether the model is written in Python.
     has_python_model: bool,
-    /// How long the next iteration will probably take, in nanoseconds; `u64::MAX` if unknown.
-    expected_time: AtomicU64,
+    gil_share: GilShare,
 }
-
-/// Iterations that are likely to be shorter keep the GIL.
-const WORTH_RELEASING_THE_GIL: Duration = Duration::from_micros(100);
 
 impl PySimulation {
     pub fn shared(&self) -> &SharedSimulation {
@@ -153,11 +142,6 @@ impl PySimulation {
     /// `location` has to be one of this simulation.
     pub fn location(&self, location: Location) -> PyLocation {
         PyLocation::new(location, &self.geometry.get().0)
-    }
-
-    /// The next iteration solves floor fields again.
-    fn speed_field_changed(&self) {
-        self.expected_time.store(u64::MAX, Ordering::Relaxed);
     }
 
     fn add_stage(&self, kind: StageKind, areas: Areas, name: String) -> PyResult<u64> {
@@ -206,7 +190,7 @@ impl PySimulation {
             simulation,
             geometry: geometry.unbind(),
             has_python_model,
-            expected_time: AtomicU64::new(u64::MAX),
+            gil_share: GilShare::default(),
         })
     }
 
@@ -231,7 +215,7 @@ impl PySimulation {
             simulation,
             geometry: self.geometry.clone_ref(copy.py()),
             has_python_model: self.has_python_model,
-            expected_time: AtomicU64::new(u64::MAX),
+            gil_share: GilShare::default(),
         })
     }
 
@@ -408,24 +392,13 @@ impl PySimulation {
     }
 
     fn iterate(&self, py: Python<'_>) -> PyResult<()> {
-        // Getting the GIL back takes up to 5 ms (`sys.getswitchinterval()`) if a thread is busy with
-        // Python code. So short iterations keep it, which does not delay other threads either, as the
-        // interpreter lets them in between two iterations. It does so while a model written in Python
-        // runs, too, which needs the GIL for every agent.
-        let expected = self.expected_time.load(Ordering::Relaxed);
-        let iterate = |simulation: &Simulation| {
-            let started = Instant::now();
-            let result = simulation.iterate();
-            let taken = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-            // At most twice as long as expected so far: a single long iteration is an accident.
-            self.expected_time
-                .store(taken.min(expected.saturating_mul(2)), Ordering::Relaxed);
-            result
-        };
-        if self.has_python_model || Duration::from_nanos(expected) < WORTH_RELEASING_THE_GIL {
-            self.simulation.call(iterate)
+        // A model written in Python needs the GIL for every agent, and the interpreter lets other
+        // threads run while it does.
+        if self.has_python_model {
+            self.simulation.call(Simulation::iterate)
         } else {
-            self.simulation.call_detached(py, iterate)
+            self.gil_share
+                .call(&self.simulation, py, Simulation::iterate)
         }
     }
 
@@ -534,7 +507,6 @@ impl PySimulation {
         region_id: Arg<usize>,
         values: SpeedField<'_>,
     ) -> PyResult<()> {
-        self.speed_field_changed();
         let region_id = RegionId(region_id.0);
         let values = values.flat(&self.simulation, region_id)?;
         self.simulation
@@ -547,7 +519,6 @@ impl PySimulation {
         region_id: Arg<usize>,
         values: SpeedField<'_>,
     ) -> PyResult<()> {
-        self.speed_field_changed();
         let region_id = RegionId(region_id.0);
         let values = values.flat(&self.simulation, region_id)?;
         self.simulation.call(|simulation| {
@@ -556,7 +527,6 @@ impl PySimulation {
     }
 
     fn clear_custom_speed_field(&self, target_id: Arg<u64>, region_id: Arg<usize>) -> PyResult<()> {
-        self.speed_field_changed();
         self.simulation.call(|simulation| {
             simulation.clear_custom_speed_field(target_id.0.into(), RegionId(region_id.0))
         })

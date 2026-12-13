@@ -36,6 +36,7 @@ mod errors;
 mod generalized_centrifugal_force_model;
 mod geometry;
 mod geometry_builder;
+mod gil_share;
 mod late;
 mod logging;
 mod motivation_collision_free_speed_model;

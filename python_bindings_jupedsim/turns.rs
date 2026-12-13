@@ -92,7 +92,7 @@ impl Turns {
     }
 
     /// Like [`Self::attached`], without the GIL. For calls that take long: after a short one, getting
-    /// the GIL back can take longer than the call if other threads keep the interpreter busy.
+    /// the GIL back can take longer than the call, see [`GilShare`](crate::gil_share::GilShare).
     pub fn detached<R: Send>(self: &Arc<Self>, py: Python<'_>, f: impl FnOnce() -> R + Send) -> R {
         py.detach(|| {
             let _turn = Turn::begin(self, false);

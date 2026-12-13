@@ -143,8 +143,9 @@ with the operational step. Nothing else is parallel. Results do not depend on `n
   `os.register_at_fork`) lets the child start its own.
 
 **Python threads.** The core never waits: a thread that uses a simulation in use gets an error. Long
-calls release the GIL: `iterate()` unless it takes less than 100 us or the model is written in
-Python, `travel_times()`, building a geometry, creating a simulation. Every simulation (and geometry builder) has a lock of its own
+calls release the GIL: `iterate()` unless the model is written in Python, `travel_times()`, building a
+geometry, creating a simulation. Next to a thread that is busy with Python code, `iterate()` keeps it for
+some iterations in between, see `GilShare`. Every simulation (and geometry builder) has a lock of its own
 in the bindings, `Turns`, which does for it what the GIL did:
 
 - Whoever calls into the simulator holds it. It is given in the order of arrival.

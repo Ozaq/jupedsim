@@ -302,6 +302,31 @@ def test_other_threads_run_during_an_iteration():
     assert longest_break < duration[0] / 2
 
 
+def test_a_busy_thread_takes_no_more_than_its_share():
+    """Getting the GIL back from it takes the switch interval. That must not
+    happen after each iteration."""
+    crowd = Crowd(jps.CollisionFreeSpeedModel(), agents=20)
+    done = threading.Event()
+
+    def keep_busy():
+        while not done.is_set():
+            pass
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(0.05)
+    try:
+        thread = run_in_thread(keep_busy)
+        begin = time.perf_counter()
+        for _ in range(300):
+            crowd.sim.iterate()
+        duration = time.perf_counter() - begin
+    finally:
+        sys.setswitchinterval(interval)
+        done.set()
+    finish(thread)
+    assert duration < 300 * 0.05 / 2
+
+
 @ALL_MODELS
 def test_simulations_in_threads_do_the_same_as_one_by_one(model):
     def walk(worker_count, results):
