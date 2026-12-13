@@ -151,7 +151,7 @@ the main session reproduced it; the others are as reported by the harness agent.
 | C7 | `LineSegment::lot_point` is declared but not defined; `NeighborhoodSearch::remove_agent` is unused | dropped |
 | C8 | Social force and warp driver accept `radius = NaN`, as every comparison is false | reproduced |
 | C9 | GCFM (often) and social force (once) can compute a NaN movement, mostly with overlapping agents; the next step fails with "point (nan, nan) is outside the bounding box". Cause not traced | reproduced |
-| C10 | `cells_from_line_segment` computes 0/0 for a wall exactly on a grid line (multiple of 4 m) and passes the NaN to `std::sort`: undefined behaviour. With libc++, long walls lose a cell and `no_geometry_between` sees through 4 m of them (confirmed from Python: obstacle x 40..44, y 20..560, seen through at y 288..291). Where it starts depends on the sort function: 508 m on macOS, **60 m on Linux (GCC 13 and 15), 124 m on Windows**, measured in CI. Both faces of the wall have to lie on multiples of 4 m, so it is at least 4 m thick. Of the built-in models only the warp driver looks far enough for neighbours; custom models may. The same calculation is in v1.4.3, its effect there was not shown | fixed, see V7 |
+| C10 | `cells_from_line_segment` computes 0/0 for a wall exactly on a grid line (multiple of 4 m) and passes the NaN to `std::sort`: undefined behaviour. With libc++, long walls lose a cell and `no_geometry_between` sees through 4 m of them (confirmed from Python: obstacle x 40..44, y 20..560, seen through at y 288..291). Where it starts depends on the sort function: 508 m on macOS, **60 m on Linux (GCC 13 and 15), 124 m on Windows**, measured in CI. Details below the table. The same calculation is in v1.4.3, its effect there was not shown | fixed, see V7 |
 | C11 | `no_geometry_between(a, b)` is not symmetric for about 2 % of random pairs | reproduced |
 | C12 | `mesh.add_face(mesh_vertex(..), mesh_vertex(..), mesh_vertex(..))` depends on the unspecified evaluation order of arguments, so vertex numbers depend on the compiler | follows clang. Confirmed in CI: GCC on x86 and MSVC number some vertices differently, same triangles otherwise |
 | C13 | Adding a stage can hang forever or abort the process, if its area covers no cell centre of the floor field: `geo`'s `interior_point` does not return for some ordinary triangles and panics for some flat ones. Hang confirmed from Python: region (-4.96, -4.96)..(5, 5), `Exit` with (0, 0.44435185470512906), (0, 0), (0.14866421279209452, 0). Not in v1.4.3, which has no floor field | fixed, see V9 |
@@ -159,6 +159,21 @@ the main session reproduced it; the others are as reported by the harness agent.
 | C15 | Found by the review, same in both versions: `dt` is not checked, a negative one walks agents backwards; if a step fails, agents already marked for removal are gone but not in `removed_agents()`; a cycle simulation, Python model, simulation is never freed; a model is used up even if the constructor of `Simulation` fails | reproduced |
 | C16 | Two tests in `test_vv_runner.py` (`test_executed_copies_are_stripped`, `test_path_left_in_record_is_error`) fail on Windows, with the C++ version too: they expect POSIX paths | not run on Windows in CI |
 | C6 | Social force, 1100 agents, dt 0.02: `move_on_surface(): path hit a wall` after 436 iterations | reproduced (same error, same iteration) |
+
+**C10 in detail.** A bug of the C++, not of the port: shown with the untouched reference build. For a wall at
+x = 40, the code that looks for crossings with the grid lines computes 0/0 and adds the point (40, NaN).
+All real points stay in order, but with more than 16 points (GNU; 128 with libc++) `std::sort`
+moves the NaN between two of them. The cell between these two is found as the midpoint of
+neighbours, so exactly this one cell is lost. Without the division nothing is lost.
+
+Only `SegmentGrid::_grid` is wrong, and only `intersects_any` reads it. The list of walls, the
+approximate grid, `walls_in_range`, and the movement over the mesh are right, so nobody walks through a wall.
+The error goes one way: `no_geometry_between` and `agents_in_range` may say "free" where a wall is.
+
+- Seeing across a wall needs both faces on multiples of 4 m, i.e. 4 m of thickness.
+- A way that ends in the wall needs only one face. The warp driver checks its detour step like this. At
+  the gap it steps into a thin wall and `iterate()` fails with "path hit a wall" (reproduced with a
+  520 m wall, dt 0.1, speed 6 m/s; not with dt 0.05 and 1.4 m/s from the same place).
 
 ## Journal
 
