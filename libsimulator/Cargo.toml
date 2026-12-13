@@ -6,7 +6,7 @@ license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
-# Only the modules listed in tests/unit/main.rs; test/ holds the C++ tests.
+# The unit tests are the modules listed in tests/unit/main.rs.
 autotests = false
 
 [[test]]
