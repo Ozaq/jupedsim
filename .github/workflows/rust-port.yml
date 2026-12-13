@@ -77,6 +77,8 @@ jobs:
   python:
     name: Python ${{ matrix.python-version }} on ${{ matrix.os }}
     needs: wheel
+    # Systems whose wheel was built are tested even if another one's was not.
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -117,6 +119,55 @@ jobs:
       - run: python -m build -s
       - run: python -m pip install dist/jupedsim*.tar.gz
       - run: python scripts/ci/check_wheel_stubs.py
+
+  vectors:
+    name: Random inputs, same results as the C++ on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    # The C++ numbers vertices in the order in which the compiler evaluates
+    # arguments. Clang's is the one the port follows.
+    env:
+      CC: clang
+      CXX: clang++
+      VECTORS: ${{ github.workspace }}/vectors
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          path: rust
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the C++ version
+        run: |
+          git -C rust worktree add ../cpp "$CPP_REVISION"
+          git -C cpp submodule update --init --recursive --depth 1
+          python -m pip install pybind11-stubgen numpy shapely h5py hdf5plugin ninja
+          cmake -S cpp -B cpp-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake --build cpp-build
+      - name: Record the C++
+        # The C++ hangs in about one of 1000 random simulations (C13).
+        timeout-minutes: 20
+        run: |
+          mkdir "$VECTORS"
+          cd rust/scripts/rust_port
+          ./reference_vectors.sh ../../../cpp-build "$VECTORS/reference" 2000
+          ./geometry_vectors.sh ../../../cpp-build "$VECTORS/geometry" 1 1000 6
+          ./model_vectors.sh ../../../cpp-build "$VECTORS/model" 50 20 10
+          ./simulation_vectors.sh ../../../cpp-build "$VECTORS/simulation" 0 300 20 60 20
+          wc "$VECTORS"/*
+      - name: Compare the Rust
+        working-directory: rust
+        run: |
+          export JPS_REFERENCE_VECTORS=$VECTORS/reference JPS_GEOMETRY_VECTORS=$VECTORS/geometry
+          export JPS_MODEL_VECTORS=$VECTORS/model JPS_SIMULATION_VECTORS=$VECTORS/simulation
+          cargo test --release --locked --no-fail-fast -p simulator --test reference_vectors \
+            --test geometry_vectors --test model_vectors --test simulation_vectors -- --include-ignored
 
   parity:
     name: Same results as the C++ on ${{ matrix.os }}

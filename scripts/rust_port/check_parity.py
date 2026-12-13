@@ -5,8 +5,9 @@
     python check_parity.py cpp.npz rust.npz
 
 golden.py compare shows every difference. This one knows the differences that
-RUST-PORT-LOG.md lists as deviations V5, V10 and V11 (texts and some types of
-errors, non-finite wall queries) and exits with 1 on any other. All arrays have
+RUST-PORT-LOG.md lists: V5, V10 and V11 (texts and some types of errors,
+non-finite wall queries) and C12 (the order in which a compiler evaluates
+arguments decides the numbers of the vertices). It exits with 1 on any other. All arrays have
 to agree bit for bit. Both recordings have to come from the same machine: the
 results depend on its math library.
 """
@@ -18,13 +19,29 @@ import zlib
 import numpy as np
 
 # Log entries whose error has another type in Rust (V11).
-OTHER_TYPE = {
+OTHER_TYPE = {"direct.compute_none_step"}
+# Results of wall queries with non-finite numbers, which are errors in Rust (V5).
+NON_FINITE_QUERIES = "custom.bad_view_args.results"
+# Parameters that lead to such queries. What the C++ does with them depends on
+# the compiler and the processor.
+NON_FINITE_PARAMETERS = {
+    "state.social_force.force_distance=inf",
+    "state.social_force.force_distance=nan",
     "state.social_force.radius=nan",
     "state.warp.radius=nan",
-    "direct.compute_none_step",
 }
-# Entries with non-finite wall queries, which are errors in Rust (V5).
-NON_FINITE = {"custom.bad_view_args.results"}
+# Entries that consist of the vertices of a geometry.
+VERTEX_LISTS = {
+    "add_region.closed_ring",
+    "add_region.shapely_with_hole",
+    "connect.flat",
+}
+# Entries that consist of a region, the vertices and the triangles.
+REGIONS_WITH_MESH = {
+    "connect.ok",
+    "connect.reversed_edge",
+    "connect.same_height",
+}
 
 
 def read_log(recording, key):
@@ -43,12 +60,40 @@ def error_of(value):
     return None
 
 
+def without_numbers(log):
+    """The entries of a log with vertices in a fixed order and triangles that
+    consist of points instead of vertex numbers."""
+
+    def mesh(vertices, triangles):
+        points = [[vertices[i] for i in triangle] for triangle in triangles]
+        return sorted(vertices, key=str), points
+
+    entries = {entry[0]: entry for entry in log if isinstance(entry, list)}
+    for label, entry in entries.items():
+        if label.endswith(".vertices"):
+            triangles = entries[label.replace(".vertices", ".triangles")]
+            entry[1], triangles[1] = mesh(entry[1], triangles[1])
+        elif label in VERTEX_LISTS:
+            entry[1] = sorted(entry[1], key=str)
+        elif label in REGIONS_WITH_MESH:
+            region, vertices, triangles = entry[1]
+            entry[1] = [region, *mesh(vertices, triangles)]
+        elif isinstance(entry[1], dict) and "d" in entry[1]:
+            fields = {str(pair[0]): pair for pair in entry[1]["d"]}
+            if "vertices" in fields and "triangles" in fields:
+                v, t = fields["vertices"], fields["triangles"]
+                v[1], t[1] = mesh(v[1], t[1])
+    return log
+
+
 def differences(a, b, label):
+    if label in NON_FINITE_PARAMETERS:
+        return
     error_a, error_b = error_of(a), error_of(b)
     if error_a is not None and error_b is not None:
         if error_a[0] != error_b[0] and label not in OTHER_TYPE:
             yield f"{label}: {error_a[0]} / {error_b[0]}"
-    elif error_b is not None and label in NON_FINITE:
+    elif error_b is not None and label == NON_FINITE_QUERIES:
         return
     elif type(a) is type(b) is dict and a.keys() == b.keys():
         for key in a:
@@ -70,7 +115,7 @@ def main():
         a, b = cpp[key], rust[key]
         if key.endswith("::log"):
             logs += 1
-            a, b = read_log(cpp, key), read_log(rust, key)
+            a, b = (without_numbers(read_log(r, key)) for r in (cpp, rust))
             if len(a) != len(b):
                 found.append(f"{key}: {len(a)} / {len(b)} entries")
             for x, y in zip(a, b):

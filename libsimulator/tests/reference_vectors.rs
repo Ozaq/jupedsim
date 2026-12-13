@@ -379,6 +379,11 @@ fn check_mesh(case: &mut Case) {
 }
 
 #[test]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    ignore = "the results depend on the math library and were recorded on an arm64 Mac; \
+              set JPS_REFERENCE_VECTORS to a recording of this system"
+)]
 fn primitives_give_the_same_bits_as_the_cpp_version() {
     let lines: Box<dyn BufRead> = match env::var_os("JPS_REFERENCE_VECTORS") {
         Some(path) => Box::new(BufReader::new(fs::File::open(path).unwrap())),

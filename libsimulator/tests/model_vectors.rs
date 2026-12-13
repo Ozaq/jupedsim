@@ -157,6 +157,11 @@ fn with_same_nans(line: &str) -> String {
 }
 
 #[test]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    ignore = "the results depend on the math library and were recorded on an arm64 Mac; \
+              set JPS_MODEL_VECTORS to a recording of this system"
+)]
 fn models_do_what_they_did_in_cpp() {
     let text = match env::var("JPS_MODEL_VECTORS") {
         Ok(path) => fs::read_to_string(path).unwrap(),
