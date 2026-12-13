@@ -1,0 +1,170 @@
+# Checks of the Rust port on all supported systems. Publishes nothing.
+name: Rust port
+on:
+  push:
+    branches:
+      - rust-port*
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-port-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.14"
+  TEST_DEPENDENCIES: pytest~=9.1 mypy~=2.3 types-shapely~=2.1 plotly>=6 sphinx~=8.1 myst-nb~=1.1
+  # The last commit of the C++ version, which the port has to agree with.
+  CPP_REVISION: 471f1ef12
+
+jobs:
+  rust:
+    name: Rust tests on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-15]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --release --workspace --locked --no-fail-fast
+
+  wheel:
+    name: Wheel on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-15]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+        if: runner.os != 'Linux'
+      # abi3: the wheel of the oldest Python is the one for all.
+      - uses: pypa/cibuildwheel@v4.3.5
+        env:
+          CIBW_BUILD: cp312-*
+          CIBW_SKIP: "*musllinux*"
+          CIBW_ARCHS: native
+          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_34
+          CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_34
+          CIBW_BEFORE_ALL_LINUX: "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable"
+          CIBW_ENVIRONMENT_LINUX: 'PATH="$HOME/.cargo/bin:$PATH"'
+          CIBW_TEST_COMMAND: python {project}/scripts/ci/check_wheel_stubs.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.os }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  python:
+    name: Python ${{ matrix.python-version }} on ${{ matrix.os }}
+    needs: wheel
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-15]
+        python-version: ["3.12", "3.13", "3.14"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheel-${{ matrix.os }}
+          path: dist
+      - name: Install
+        run: python -m pip install "$(ls dist/*.whl)[vv]" $TEST_DEPENDENCIES
+      - name: Tests
+        env:
+          PYTHONPATH: python_modules/jupedsim_examples
+        run: python -m pytest -q python_modules/jupedsim/tests python_modules/jupedsim_examples/tests
+
+  sdist:
+    name: Source distribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: dtolnay/rust-toolchain@stable
+      - run: python -m pip install build
+      - run: python -m build -s
+      - run: python -m pip install dist/jupedsim*.tar.gz
+      - run: python scripts/ci/check_wheel_stubs.py
+
+  parity:
+    name: Same results as the C++ on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-15]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          path: rust
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check out the C++ version
+        run: |
+          git -C rust worktree add ../cpp "$CPP_REVISION"
+          git -C cpp submodule update --init --recursive --depth 1
+      - name: Build both
+        run: |
+          python -m pip install --target site-cpp ./cpp
+          python -m pip install --target site-rust ./rust
+      - name: Record the C++
+        run: |
+          export PYTHONPATH="$PWD/site-cpp"
+          python rust/scripts/rust_port/golden.py record --out cpp.npz
+      - name: Record the Rust
+        run: |
+          export PYTHONPATH="$PWD/site-rust"
+          python rust/scripts/rust_port/golden.py record --out rust.npz
+      - name: Compare
+        run: |
+          export PYTHONPATH="$PWD/site-rust"
+          python rust/scripts/rust_port/golden.py compare cpp.npz rust.npz --timings || true
+          python rust/scripts/rust_port/check_parity.py cpp.npz rust.npz
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: recordings-${{ matrix.os }}
+          path: "*.npz"
+          if-no-files-found: ignore
+          retention-days: 7
