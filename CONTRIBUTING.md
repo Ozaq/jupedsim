@@ -87,6 +87,9 @@ what is different after the step. It returns how far the agent moves. All it can
 They are explained in [`agent_view.rs`](libsimulator/src/agent_view.rs). Vectors and what can be done
 with them are in [`kernel.rs`](libsimulator/src/kernel.rs).
 
+Several threads may compute different agents at the same time. The compiler makes sure that this is safe: the
+model cannot change its own parameters in `compute_next_state`, only `next`.
+
 If the model needs random numbers, every agent has to have its own sequence. Do it like the
 [anticipation velocity model](libsimulator/src/operational_models/anticipation_velocity_model): look for
 `rng` there.

@@ -36,6 +36,7 @@ use crate::{
     tactical_decision_system,
     timing::Timer,
     tracing,
+    workers::Workers,
 };
 
 /// Log levels of the timer probes.
@@ -57,7 +58,8 @@ mod log_level {
 ///
 /// The parts are `AtomicRefCell`s, i.e. `RefCell`s that several threads may share: a model written in
 /// Python can let other threads use the simulation it is called by. None of them ever waits for
-/// another one; a part that is in use fails to borrow, as it does within one thread.
+/// another one; a part that is in use fails to borrow, as it does within one thread. Threads that
+/// should wait for each other have to see to that themselves.
 pub struct Simulation {
     clock: Mutex<SimulationClock>,
     operational_decision_system: OperationalDecisionSystem,
@@ -269,6 +271,22 @@ impl Simulation {
             running: Mutex::new(None),
             closed: AtomicBool::new(false),
         })
+    }
+
+    /// Lets up to `worker_count` threads help the one that calls [`Self::iterate`], in steps where
+    /// that pays off. The results do not depend on it, nor do errors and messages. Without this, there
+    /// are none. Fails for more than [`Workers::MAX_COUNT`].
+    pub fn with_worker_count(self, worker_count: usize) -> Result<Self> {
+        let workers = Workers::new(worker_count)?;
+        Ok(Self {
+            operational_decision_system: self.operational_decision_system.with_workers(workers),
+            ..self
+        })
+    }
+
+    pub fn worker_count(&self) -> Result<usize> {
+        self.check_open("worker_count")?;
+        Ok(self.operational_decision_system.workers().count())
     }
 
     fn now(&self) -> SimulationClock {

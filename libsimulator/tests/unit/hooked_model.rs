@@ -92,6 +92,11 @@ impl OperationalModel for HookedModel {
         self.0.compute_next_state(current, next, step)
     }
 
+    /// The hooks belong to the thread of the test.
+    fn supports_parallel_step(&self) -> bool {
+        false
+    }
+
     fn check_model_constraint(&self, agent: &GenericAgent, view: &AgentView<'_>) -> Result<()> {
         run(Hook::Check)?;
         self.0.check_model_constraint(agent, view)

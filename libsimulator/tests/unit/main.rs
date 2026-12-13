@@ -25,6 +25,7 @@ mod test_neighbor_states;
 mod test_neighborhood_search;
 mod test_operational_decision_system;
 mod test_operational_model;
+mod test_parallel_step;
 mod test_predicates;
 mod test_projected_boundary;
 mod test_reentrancy;

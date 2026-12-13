@@ -11,6 +11,7 @@ use crate::{
     geometry::Geometry,
     neighborhood_search::NeighborhoodSearch,
     operational_models::{OperationalModel, OperationalModelState, OperationalModelType},
+    workers::Workers,
 };
 
 /// Moves the agents as the model says.
@@ -19,6 +20,7 @@ pub struct OperationalDecisionSystem {
     /// from within another one, see `Simulation`.
     model: AtomicRefCell<Box<dyn OperationalModel>>,
     model_type: OperationalModelType,
+    workers: Workers,
 }
 
 impl OperationalDecisionSystem {
@@ -26,7 +28,17 @@ impl OperationalDecisionSystem {
         Self {
             model_type: model.model_type(),
             model: AtomicRefCell::new(model),
+            workers: Workers::none(),
         }
+    }
+
+    /// Lets `workers` help with the steps. The results stay the same.
+    pub fn with_workers(self, workers: Workers) -> Self {
+        Self { workers, ..self }
+    }
+
+    pub fn workers(&self) -> &Workers {
+        &self.workers
     }
 
     pub fn model_type(&self) -> OperationalModelType {
@@ -63,12 +75,18 @@ impl OperationalDecisionSystem {
         next: &mut [GenericAgent],
     ) -> Result<()> {
         let model = self.model("compute_next_state")?;
+        let model: &dyn OperationalModel = &**model;
         let world = EnvironmentQuery::new(geometry, neighborhood_search, agents.current());
-        agents.compute_next(next, |current, next| {
+        let compute_next = |current: &GenericAgent, next: &mut GenericAgent| {
             let step = AgentStep::new(world, current, dt);
             let movement = model.compute_next_state(&current.state, &mut next.state, &step)?;
             next.location.move_on_surface(geometry, movement)
-        })
+        };
+        if self.workers.count() > 0 && model.supports_parallel_step() {
+            agents.compute_next_with(&self.workers, next, compute_next)
+        } else {
+            agents.compute_next(next, compute_next)
+        }
     }
 
     /// Fails if the model does not accept the new `agent` among `agents`.

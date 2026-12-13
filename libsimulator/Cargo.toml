@@ -40,6 +40,7 @@ workspace = true
 atomic_refcell = "0.1"
 cgal-glue = { path = "../libcgal" }
 floorfield = { path = "../libfloorfield" }
+rayon = "1.12"
 robust = "1.2"
 thiserror = "2.0"
 

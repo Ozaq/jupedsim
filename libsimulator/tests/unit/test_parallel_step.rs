@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//! Not in the C++ suite: whatever the number of workers, a step does the same.
+
+use std::{
+    collections::HashSet,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
+
+use simulator::{
+    Error, Result,
+    agent_generations::AgentGenerations,
+    floorfield_routing_engine::FloorfieldOptions,
+    generic_agent::GenericAgent,
+    geometry::{Geometry, RegionId},
+    kernel::Point,
+    log_error, log_warning,
+    logger::{self, Level},
+    operational_models::{
+        AnticipationVelocityModel, AnticipationVelocityModelState, CollisionFreeSpeedModel,
+        CollisionFreeSpeedModelState, CollisionFreeSpeedModelTordeux2016State,
+        GeneralizedCentrifugalForceModel, GeneralizedCentrifugalForceModelState,
+        MotivationCollisionFreeSpeedModel, MotivationCollisionFreeSpeedModelState,
+        OperationalModel, OperationalModelState, SocialForceModel, SocialForceModelState,
+        WarpDriverModel, WarpDriverModelState, WarpDriverParameters,
+    },
+    simulation::Simulation,
+    workers::{Workers, process_was_forked},
+};
+
+use crate::{
+    geometry_fixtures::rectangle,
+    simulation_fixtures::{InARoom, at, fails_with, model, route_to},
+    test_logger,
+};
+
+/// 60 agents side by side; [`number`] tells which is which.
+fn agents(geometry: &Geometry) -> AgentGenerations {
+    let mut agents = AgentGenerations::new();
+    for number in 0..60 {
+        let here = Point::new(f64::from(number) / 4.0, 0.0);
+        let location = geometry.get_location(here, RegionId(0)).unwrap();
+        let state = CollisionFreeSpeedModelTordeux2016State::default();
+        agents
+            .current_mut()
+            .push(GenericAgent::new(location, state));
+    }
+    agents
+}
+
+fn number(agent: &GenericAgent) -> usize {
+    (agent.location.xy().x * 4.0) as usize
+}
+
+/// Long enough that workers are asked for help, and have the time to come also if there are fewer
+/// cores than threads.
+fn work() {
+    thread::sleep(Duration::from_micros(500));
+}
+
+/// Steps the agents alone and with workers, and returns what both came to: how many agents were
+/// stepped, what was logged, and the error.
+#[track_caller]
+fn same_with_workers(
+    step: impl Fn(usize) -> Result<()> + Sync,
+) -> (usize, Vec<String>, Option<String>) {
+    let room = rectangle((-1., -1.), (20., 1.));
+    let agents = agents(&room.geometry);
+    let caller = thread::current().id();
+    let logged = Arc::new(Mutex::new(Vec::new()));
+    for level in [Level::Warning, Level::Error] {
+        let logged = Arc::clone(&logged);
+        logger::set_callback(level, move |message| {
+            // Other tests log on threads of their own.
+            if message.starts_with("agent") {
+                assert_eq!(thread::current().id(), caller);
+                logged.lock().unwrap().push(format!("{level:?} {message}"));
+            }
+            if message == "agent fails the callback" {
+                return Err(Error::Simulation("callback failed".to_owned()));
+            }
+            Ok(())
+        });
+    }
+    let run = |workers: Option<&Workers>| {
+        let threads = Mutex::new(HashSet::new());
+        let step = |current: &GenericAgent, next: &mut GenericAgent| {
+            work();
+            threads.lock().unwrap().insert(thread::current().id());
+            step(number(current))?;
+            next.target_reached = true;
+            Ok(())
+        };
+        let mut next = agents.current().to_vec();
+        let result = match workers {
+            Some(workers) => agents.compute_next_with(workers, &mut next, step),
+            None => agents.compute_next(&mut next, step),
+        };
+        let error = result.err().map(|error| error.to_string());
+        // After an error nobody uses the agents, and with workers more of them may have been stepped.
+        let stepped = match &error {
+            None => next.iter().filter(|agent| agent.target_reached).count(),
+            Some(_) => 0,
+        };
+        let logged = std::mem::take(&mut *logged.lock().unwrap());
+        (
+            threads.into_inner().unwrap().len(),
+            (stepped, logged, error),
+        )
+    };
+
+    let (_, alone) = run(None);
+    for count in [1, 3, 8] {
+        let (threads, together) = run(Some(&Workers::new(count).unwrap()));
+        assert!((2..=count + 1).contains(&threads), "{threads} threads");
+        assert_eq!(together, alone, "{count} workers");
+    }
+    for level in [Level::Warning, Level::Error] {
+        logger::clear_callback(level);
+    }
+    alone
+}
+
+#[test]
+fn messages_come_in_the_order_of_the_agents() {
+    let _lock = test_logger::exclusive();
+    let (stepped, logged, error) = same_with_workers(|number| {
+        if number % 7 == 0 {
+            log_warning!("agent {number}")?;
+            log_error!("agent {number} again")?;
+        }
+        Ok(())
+    });
+    assert_eq!(stepped, 60);
+    assert_eq!(logged.len(), 18);
+    assert_eq!(logged[16..], ["Warning agent 56", "Error agent 56 again"]);
+    assert_eq!(error, None);
+}
+
+#[test]
+fn the_first_agent_that_fails_counts() {
+    let _lock = test_logger::exclusive();
+    let (_, logged, error) = same_with_workers(|number| {
+        log_warning!("agent {number}")?;
+        match number {
+            30 | 31 | 50 => Err(Error::Simulation(format!("agent {number} failed"))),
+            40 => panic!("not reached by a single thread"),
+            _ => Ok(()),
+        }
+    });
+    assert_eq!(logged.len(), 31);
+    assert_eq!(error.unwrap(), "agent 30 failed");
+}
+
+#[test]
+fn a_callback_that_fails_ends_the_messages() {
+    let _lock = test_logger::exclusive();
+    let (_, logged, error) = same_with_workers(|number| {
+        log_warning!("agent {number}")?;
+        if number == 33 {
+            log_warning!("agent fails the callback")?;
+        }
+        Ok(())
+    });
+    assert_eq!(logged.len(), 35);
+    assert_eq!(error.unwrap(), "callback failed");
+}
+
+#[test]
+fn a_callback_set_by_a_callback_gets_the_messages_after_that() {
+    let _lock = test_logger::exclusive();
+    let logged = Arc::new(Mutex::new(Vec::new()));
+    let room = rectangle((-1., -1.), (20., 1.));
+    let agents = agents(&room.geometry);
+    let count = |workers: usize| {
+        logger::set_callback(Level::Warning, {
+            let logged = Arc::clone(&logged);
+            move |message| {
+                if message == "agent 20" {
+                    let logged = Arc::clone(&logged);
+                    logger::set_callback(Level::Error, move |message| {
+                        logged.lock().unwrap().push(message.to_owned());
+                        Ok(())
+                    });
+                }
+                Ok(())
+            }
+        });
+        let workers = Workers::new(workers).unwrap();
+        let mut next = agents.current().to_vec();
+        let step = |current: &GenericAgent, _: &mut GenericAgent| {
+            work();
+            log_error!("agent {} before", number(current))?;
+            log_warning!("agent {}", number(current))
+        };
+        agents.compute_next_with(&workers, &mut next, step).unwrap();
+        logger::clear_callback(Level::Warning);
+        logger::clear_callback(Level::Error);
+        let mut logged = std::mem::take(&mut *logged.lock().unwrap());
+        logged.retain(|message| message.starts_with("agent"));
+        logged
+    };
+    let alone = count(0);
+    assert_eq!(alone[0], "agent 21 before");
+    assert_eq!(alone.len(), 39);
+    assert_eq!(count(3), alone);
+}
+
+#[test]
+fn a_panic_gets_to_the_caller() {
+    let room = rectangle((-1., -1.), (20., 1.));
+    let agents = agents(&room.geometry);
+    let workers = Workers::new(3).unwrap();
+    let mut next = agents.current().to_vec();
+    let mut step = |panics_at: usize| {
+        let step = |current: &GenericAgent, _: &mut GenericAgent| {
+            work();
+            assert_ne!(number(current), panics_at, "a bug");
+            Ok(())
+        };
+        catch_unwind(AssertUnwindSafe(|| {
+            agents.compute_next_with(&workers, &mut next, step)
+        }))
+    };
+    let panic = step(45).unwrap_err();
+    let message = panic.downcast_ref::<String>().unwrap();
+    assert!(message.contains("a bug"), "{message}");
+    // The workers survive it.
+    step(1000).unwrap().unwrap();
+}
+
+#[test]
+fn workers_come_back_after_a_fork() {
+    let workers = Workers::new(5).unwrap();
+    let threads = || {
+        let threads = Mutex::new(HashSet::new());
+        let work = || {
+            thread::sleep(Duration::from_millis(20));
+            threads.lock().unwrap().insert(thread::current().id());
+        };
+        workers.work_together(5, work).unwrap();
+        let mut threads = threads.into_inner().unwrap();
+        assert!(threads.remove(&thread::current().id()));
+        threads
+    };
+    let before = threads();
+    assert!(!before.is_empty());
+    assert!(before.is_superset(&threads()) || before.len() < 5);
+    process_was_forked();
+    assert!(before.is_disjoint(&threads()));
+}
+
+#[test]
+fn too_many_workers_are_an_error() {
+    fails_with(
+        Workers::new(1025),
+        "worker_count must be at most 1024, got 1025.",
+    );
+    Workers::new(1024).unwrap();
+    let room = InARoom::flat();
+    assert_eq!(room.sim.worker_count().unwrap(), 0);
+    assert!(room.sim.with_worker_count(usize::MAX).is_err());
+}
+
+/// What agents are like after some steps in a crowd, to the last bit.
+fn walk(
+    geometry: &Arc<Geometry>,
+    model: Box<dyn OperationalModel>,
+    state: &OperationalModelState,
+    worker_count: usize,
+) -> Vec<String> {
+    let options = FloorfieldOptions::default();
+    let sim = Simulation::new(model, Arc::clone(geometry), 0.01, options)
+        .unwrap()
+        .with_worker_count(worker_count)
+        .unwrap();
+    assert_eq!(sim.worker_count().unwrap(), worker_count);
+    let (route, _) = route_to(&sim, (14., 14.), RegionId(0)).unwrap();
+    for number in 0..144 {
+        let (row, column) = (number / 12, number % 12);
+        let here = at(
+            &sim,
+            (f64::from(column) * 1.1 + 1.0, f64::from(row) * 1.1 + 1.0),
+            RegionId(0),
+        );
+        sim.add_agent(&here, route, None, state.clone(), String::new())
+            .unwrap();
+    }
+    for _ in 0..60 {
+        sim.iterate().unwrap();
+    }
+    let agents = sim.agents().unwrap();
+    let agents = agents.iter().map(|agent| {
+        let (xy, towards) = (agent.location.xy(), agent.route_orientation);
+        let bits = [xy.x, xy.y, towards.x, towards.y].map(f64::to_bits);
+        // Numbers are printed such that they read back to the same bits.
+        format!("{bits:?} {}", agent.state)
+    });
+    agents.collect()
+}
+
+fn warp_driver() -> WarpDriverModel {
+    WarpDriverModel::new(WarpDriverParameters {
+        sigma: 0.3,
+        time_horizon: 2.0,
+        step_size: 0.5,
+        time_uncertainty: 0.5,
+        velocity_uncertainty_x: 0.2,
+        velocity_uncertainty_y: 0.2,
+        num_samples: 20,
+        rng_seed: 42,
+    })
+    .unwrap()
+}
+
+#[test]
+fn all_models_walk_the_same_with_any_number_of_workers() {
+    type Make = fn() -> Box<dyn OperationalModel>;
+    let models: [(Make, OperationalModelState); 7] = [
+        (
+            || Box::new(model()),
+            CollisionFreeSpeedModelTordeux2016State::default().into(),
+        ),
+        (
+            || Box::new(CollisionFreeSpeedModel::default()),
+            CollisionFreeSpeedModelState::default().into(),
+        ),
+        (
+            || Box::new(MotivationCollisionFreeSpeedModel::default()),
+            MotivationCollisionFreeSpeedModelState::default().into(),
+        ),
+        (
+            || Box::new(AnticipationVelocityModel::new(0.3, 42)),
+            AnticipationVelocityModelState::default().into(),
+        ),
+        (
+            || Box::new(SocialForceModel::new(120000.0, 240000.0)),
+            SocialForceModelState::default().into(),
+        ),
+        (
+            || {
+                Box::new(GeneralizedCentrifugalForceModel::new(
+                    0.3, 0.2, 2.0, 2.0, 0.1, 0.1, 9.0, 3.0,
+                ))
+            },
+            GeneralizedCentrifugalForceModelState::default().into(),
+        ),
+        (
+            || Box::new(warp_driver()),
+            WarpDriverModelState::default().into(),
+        ),
+    ];
+    let room = rectangle((0., 0.), (16., 16.));
+    for (model, state) in &models {
+        let alone = walk(&room.geometry, model(), state, 0);
+        for worker_count in [1, 3, 8] {
+            let together = walk(&room.geometry, model(), state, worker_count);
+            assert!(together == alone, "{} differs", model().model_type());
+        }
+    }
+}

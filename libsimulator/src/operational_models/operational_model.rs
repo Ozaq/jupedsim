@@ -129,6 +129,13 @@ pub trait Model: Send + Sync {
     fn seed_agent_state(&mut self, _state: &mut Self::State) -> Result<()> {
         Ok(())
     }
+
+    /// Whether several threads may call [`Self::compute_next_state`] at once, for different agents.
+    /// That is safe for every model, or it would not compile. Only a model that needs the thread that
+    /// called the simulation, or the order of the agents, as one written in Python does, says no.
+    fn supports_parallel_step(&self) -> bool {
+        true
+    }
 }
 
 /// A model as the simulation sees it: one that takes the states of all models and fails with
@@ -151,6 +158,11 @@ pub trait OperationalModel: Send + Sync {
     /// See [`Model::seed_agent_state`].
     fn seed_agent_state(&mut self, _state: &mut OperationalModelState) -> Result<()> {
         Ok(())
+    }
+
+    /// See [`Model::supports_parallel_step`].
+    fn supports_parallel_step(&self) -> bool {
+        true
     }
 }
 
@@ -177,5 +189,9 @@ impl<M: Model> OperationalModel for M {
 
     fn seed_agent_state(&mut self, state: &mut OperationalModelState) -> Result<()> {
         Model::seed_agent_state(self, M::State::of_mut(state)?)
+    }
+
+    fn supports_parallel_step(&self) -> bool {
+        Model::supports_parallel_step(self)
     }
 }

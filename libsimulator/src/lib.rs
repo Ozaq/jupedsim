@@ -43,5 +43,6 @@ pub mod tactical_decision_system;
 pub mod timing;
 pub mod tracing;
 pub mod unique_id;
+pub mod workers;
 
 pub use error::{Error, Result};

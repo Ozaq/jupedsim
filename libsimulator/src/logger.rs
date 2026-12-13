@@ -9,6 +9,7 @@
 //! on, so that a simulation step fails with the error of the callback.
 
 use std::{
+    cell::RefCell,
     fmt,
     sync::{Arc, PoisonError, RwLock},
 };
@@ -53,8 +54,49 @@ pub fn clear_all_callbacks() {
     }
 }
 
+/// A message that [`capture`] kept back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    level: Level,
+    text: String,
+}
+
+impl Message {
+    /// Hands the message on, as if it was logged now.
+    pub fn log(&self) -> Result<()> {
+        log(self.level, format_args!("{}", self.text))
+    }
+}
+
+thread_local! {
+    /// The messages this thread keeps back; `None` unless it runs [`capture`].
+    static CAPTURED: RefCell<Option<Vec<Message>>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` and returns, with its result, what it logged on this thread, instead of handing that to the
+/// callbacks. Agents stepped by several threads log like this: their messages are handed on
+/// afterwards, in the order of the agents and by the thread that called the simulator. `f` must not
+/// panic.
+///
+/// Keeps every message, also if its level has no callback: a callback may set others.
+pub fn capture<R>(f: impl FnOnce() -> R) -> (R, Vec<Message>) {
+    let outer = CAPTURED.replace(Some(Vec::new()));
+    let result = f();
+    let captured = CAPTURED.replace(outer);
+    (result, captured.unwrap_or_default())
+}
+
 /// Hands a message to the callback of `level`, and fails if that does. Use the macros instead.
 pub fn log(level: Level, message: fmt::Arguments<'_>) -> Result<()> {
+    if CAPTURED.with_borrow(Option::is_some) {
+        let text = message.to_string();
+        CAPTURED.with_borrow_mut(|captured| {
+            captured
+                .get_or_insert_default()
+                .push(Message { level, text })
+        });
+        return Ok(());
+    }
     // The lock is released before the call: the callback may log or change the callbacks.
     let callback = CALLBACKS.read().unwrap_or_else(PoisonError::into_inner)[level as usize].clone();
     callback.map_or(Ok(()), |callback| callback(&message.to_string()))
