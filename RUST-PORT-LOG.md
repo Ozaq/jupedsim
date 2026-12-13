@@ -159,6 +159,7 @@ the main session reproduced it; the others are as reported by the harness agent.
 | C14 | Infinite or NaN `force_distance` and NaN `radius` (social force, warp driver) are accepted and reach the wall queries as `0 * inf`. The result depends on compiler and processor: with `force_distance=inf` the C++ moves the agent differently on arm64 Linux (GCC 13) than on x86 Linux, Windows and macOS. Cause read from the code, not debugged | error for non-finite queries (V5), otherwise one result on all systems tested |
 | C15 | Found by the review, same in both versions: `dt` is not checked, a negative one walks agents backwards; if a step fails, agents already marked for removal are gone but not in `removed_agents()`; a cycle simulation, Python model, simulation is never freed; a model is used up even if the constructor of `Simulation` fails | reproduced |
 | C16 | Two tests in `test_vv_runner.py` (`test_executed_copies_are_stripped`, `test_path_left_in_record_is_error`) fail on Windows, with the C++ version too: they expect POSIX paths | not run on Windows in CI |
+| C17 | `SegmentGrid::intersects_any` misses a wall that runs at a slant exactly through a corner of the grid (both coordinates multiples of 4 m), if the way leads through exactly that point: rounding makes the cells of wall and way differ. Found by a property test, confirmed with the C++: 1.5 % of 750,000 constructed crossings. A way a little beside the corner is found. Irrelevant for agents at arbitrary places | reproduced; the test for it is ignored |
 | C6 | Social force, 1100 agents, dt 0.02: `move_on_surface(): path hit a wall` after 436 iterations | reproduced (same error, same iteration) |
 
 **C10 in detail.** A bug of the C++, not of the port: shown with the untouched reference build. For a wall at
@@ -362,3 +363,21 @@ D9. **Parallel stepping is off by default.** Sweeps already run one process per 
 more threads than cores. The setting will be called `worker_count` as in the C++ draft PR #1734, so that
 both could have the same API.
 
+### Journal of the improvements
+
+**I2, no invalid states** (opus, 27 min). `RoutingTarget` is either a stage with its route or a location, so
+"neither a route nor a location to go to" cannot be written any more, nor is there an `INVALID` id.
+`RegionId`, `DestinationId` and `RingEdge` instead of bare numbers. The agent takes 288 instead of 304 bytes. One test
+became meaningless. 1,000 new random simulations against the C++: identical.
+
+**I3, checks** (sonnet, 52 min). `unsafe` is forbidden in core and floor field. Property tests for grid, walls,
+polygons, builder, numbers and whole simulations; each was shown to fail when the code is broken. A test profile
+with overflow checks and debug assertions, in CI as well. Licences and advisories with cargo-deny. `expect` and `panic`
+are lint errors in the core, which at once found two that I2 had added. Found: C17, and that a region of
+100 km needs 5 GB for its clearance field (both versions, see V16).
+
+**Neighborhood search** (main session). Every step of every agent loaded the 304 bytes of all agents around
+it to read two numbers. The grid now holds the positions, sorted by column, row and index, so the order of neighbors and
+with it the results stay the same. One sorted list replaces hash table and the special case for huge radii. Whole
+simulations with 1000 agents need 3 to 12 % fewer instructions, the models alone 13 to 18 % fewer cycles.
+The C++ draft PR #1730 has the same idea but another order of the cells, so its results differ in the last bits.
