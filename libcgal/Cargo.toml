@@ -1,0 +1,20 @@
+[package]
+name = "cgal-glue"
+version = "0.1.0"
+description = "cxx bridge to the CGAL algorithms JuPedSim needs"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+links = "jupedsim_cgal_glue"
+
+[lints]
+workspace = true
+
+[dependencies]
+cxx = "1.0"
+thiserror = "2.0"
+
+[build-dependencies]
+cc = { version = "1.2", features = ["parallel"] }
+cxx-build = "1.0"
