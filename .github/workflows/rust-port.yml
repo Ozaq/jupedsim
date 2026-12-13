@@ -51,6 +51,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --release --workspace --locked --no-fail-fast
+      # The same tests with overflow checks and debug assertions, which release builds leave out.
+      - name: Tests with checks
+        run: cargo test --profile checked --workspace --locked --no-fail-fast
 
   wheel:
     name: Wheel on ${{ matrix.os }}

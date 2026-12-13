@@ -31,3 +31,10 @@ panic = "unwind"
 # Tests of the simulator step many agents; unoptimised they take minutes.
 [profile.dev]
 opt-level = 1
+
+# Tests as fast as release builds, with the checks of a debug build: arithmetic overflow and
+# debug_assert!. Run with `cargo test --profile checked`.
+[profile.checked]
+inherits = "release"
+overflow-checks = true
+debug-assertions = true
