@@ -407,3 +407,12 @@ tests, golden scenarios identical.
   of the two. The C++ has two TODOs about it. Same operations in the same order, 570,000 recorded results identical.
 - Grid of walls, see V18: no change for the light models, 6 % fewer instructions for the warp driver. A property test found a
   division by zero for vertical walls in the second version of it within seconds; the 53 scenarios had not been run with it.
+
+**I5, `fork()`** (opus, 33 min). `Simulation.fork()` gives an independent copy that goes on bit for bit like the original.
+Floor fields are shared until one of the two changes them, so a fork takes 0.04 ms with 1000 agents and 4 million
+cells (per the agent; two forks of 144 agents 0.07 ms in a test of the main session). A Python model and its states are copied with
+`copy.deepcopy`: sharing them went wrong silently for models with a random generator of their own. Ids stay, see D8.
+The structs are copied field by field, so a new field that is forgotten does not compile. Compared after every step with a
+simulation that was never forked, for all built-in models. New in the Python API: `fork()`, and `copy.deepcopy` of
+built-in models, states, geometries, regions and locations. The documentation has a recipe.
+
