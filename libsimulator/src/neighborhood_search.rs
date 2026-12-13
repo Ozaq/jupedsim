@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::{
-    collections::HashMap,
-    convert::Infallible,
-    hash::{BuildHasherDefault, Hasher},
-};
+use std::convert::Infallible;
 
 use crate::{
     generic_agent::GenericAgent,
@@ -22,36 +18,21 @@ impl Located for GenericAgent {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Grid2DIndex {
-    idx: i32,
-    idy: i32,
+/// An item with its position next to it, so that a search only touches the items it finds.
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    position: Point,
+    row: i32,
+    /// Of the item in the slice the grid was built from.
+    index: u32,
 }
 
-/// Mixes the two coordinates of a cell. The default hasher withstands chosen keys, which nobody
-/// chooses here, and is several times slower.
-#[derive(Default)]
-struct CellHasher(u64);
-
-impl Hasher for CellHasher {
-    fn finish(&self) -> u64 {
-        // The table uses the highest and the lowest bits.
-        self.0 ^ (self.0 >> 32)
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.write_i32(i32::from(byte));
-        }
-    }
-
-    fn write_i32(&mut self, value: i32) {
-        self.0 = (self.0.rotate_left(5) ^ u64::from(value.cast_unsigned()))
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    }
+/// The entries of one column of cells reach from `start` to that of the next column.
+#[derive(Clone, Copy, Debug)]
+struct Column {
+    x: i32,
+    start: usize,
 }
-
-type Grid = HashMap<Grid2DIndex, Vec<usize>, BuildHasherDefault<CellHasher>>;
 
 /// Finds the values near a position, with a grid over the (x, y)-plane.
 ///
@@ -61,40 +42,83 @@ type Grid = HashMap<Grid2DIndex, Vec<usize>, BuildHasherDefault<CellHasher>>;
 #[derive(Clone, Debug)]
 pub struct NeighborhoodSearch {
     cell_size: f64,
-    grid: Grid,
+    /// Sorted by column, row and index: what a search visits in a column lies side by side.
+    entries: Vec<Entry>,
+    /// The columns that hold items, sorted.
+    columns: Vec<Column>,
+    /// Only used by `update`, which reuses its memory.
+    unsorted: Vec<(i32, Entry)>,
 }
 
 impl NeighborhoodSearch {
     pub fn new(cell_size: f64) -> Self {
         Self {
             cell_size,
-            grid: Grid::default(),
+            entries: Vec::new(),
+            columns: Vec::new(),
+            unsorted: Vec::new(),
         }
     }
 
-    fn cell_of(&self, position: Point) -> Grid2DIndex {
+    /// The column of cells and, within it, the entry of an item.
+    fn entry(&self, index: usize, position: Point) -> (i32, Entry) {
+        let entry = Entry {
+            position,
+            row: self.cell_coordinate(position.y),
+            index: index as u32,
+        };
+        (self.cell_coordinate(position.x), entry)
+    }
+
+    fn cell_coordinate(&self, coordinate: f64) -> i32 {
         // Rounds towards zero.
-        Grid2DIndex {
-            idx: (position.x / self.cell_size) as i32,
-            idy: (position.y / self.cell_size) as i32,
-        }
+        (coordinate / self.cell_size) as i32
     }
 
     /// Adds the last one of `items`, which got appended since the last update or addition.
     pub fn add_last(&mut self, items: &[impl Located]) {
-        if let Some(item) = items.last() {
-            let cell = self.cell_of(item.xy());
-            self.grid.entry(cell).or_default().push(items.len() - 1);
+        let Some(item) = items.last() else {
+            return;
+        };
+        let (x, entry) = self.entry(items.len() - 1, item.xy());
+        let column = self.columns.partition_point(|column| column.x < x);
+        if self.columns.get(column).is_none_or(|found| found.x != x) {
+            let start = self.start_of(column);
+            self.columns.insert(column, Column { x, start });
+        }
+        let rows = self.start_of(column)..self.start_of(column + 1);
+        let before = self.entries[rows.clone()].partition_point(|other| other.row <= entry.row);
+        self.entries.insert(rows.start + before, entry);
+        for later in &mut self.columns[column + 1..] {
+            later.start += 1;
         }
     }
 
     /// Builds the grid anew from `items`.
     pub fn update(&mut self, items: &[impl Located]) {
-        self.grid.clear();
-        for (index, item) in items.iter().enumerate() {
-            let cell = self.cell_of(item.xy());
-            self.grid.entry(cell).or_default().push(index);
+        let mut unsorted = std::mem::take(&mut self.unsorted);
+        unsorted.clear();
+        let entries = items.iter().enumerate();
+        unsorted.extend(entries.map(|(index, item)| self.entry(index, item.xy())));
+        unsorted.sort_unstable_by_key(|(x, entry)| (*x, entry.row, entry.index));
+
+        self.columns.clear();
+        self.entries.clear();
+        for &(x, entry) in &unsorted {
+            if self.columns.last().is_none_or(|column| column.x != x) {
+                let start = self.entries.len();
+                self.columns.push(Column { x, start });
+            }
+            self.entries.push(entry);
         }
+        self.unsorted = unsorted;
+    }
+
+    /// Where the entries of a column start; for the one after the last column, where they end.
+    fn start_of(&self, column: usize) -> usize {
+        self.columns
+            .get(column)
+            .map_or(self.entries.len(), |column| column.start)
     }
 
     /// The items within `radius` of `position`, in an order that depends only on where they are
@@ -121,51 +145,30 @@ impl NeighborhoodSearch {
         radius: f64,
         mut visit: impl FnMut(&'a T) -> Result<(), E>,
     ) -> Result<(), E> {
-        let center = self.cell_of(position);
-        let offset = (radius / self.cell_size).ceil() as i32;
-        let radius_squared = radius * radius;
-        let mut visit_cell = |cell: &[usize]| -> Result<(), E> {
-            for &index in cell {
-                let item = &items[index];
-                if distance_squared(item.xy(), position) <= radius_squared {
-                    visit(item)?;
-                }
-            }
-            Ok(())
+        let reach = (radius / self.cell_size).ceil() as i32;
+        let cells_around = |coordinate: f64| {
+            let center = self.cell_coordinate(coordinate);
+            center.saturating_sub(reach)..=center.saturating_add(reach)
         };
+        let (columns, rows) = (cells_around(position.x), cells_around(position.y));
+        let radius_squared = radius * radius;
 
-        if offset > Self::MAX_OFFSET_TO_WALK {
-            return self
-                .occupied_cells_in_range(center, offset)
-                .into_iter()
-                .try_for_each(visit_cell);
-        }
-        for idx in center.idx.wrapping_sub(offset)..=center.idx.wrapping_add(offset) {
-            for idy in center.idy.wrapping_sub(offset)..=center.idy.wrapping_add(offset) {
-                if let Some(cell) = self.grid.get(&Grid2DIndex { idx, idy }) {
-                    visit_cell(cell)?;
+        let first = self.columns.partition_point(|c| c.x < *columns.start());
+        for (number, column) in self.columns.iter().enumerate().skip(first) {
+            if column.x > *columns.end() {
+                break;
+            }
+            let entries = &self.entries[column.start..self.start_of(number + 1)];
+            let first = entries.partition_point(|entry| entry.row < *rows.start());
+            for entry in &entries[first..] {
+                if entry.row > *rows.end() {
+                    break;
+                }
+                if distance_squared(entry.position, position) <= radius_squared {
+                    visit(&items[entry.index as usize])?;
                 }
             }
         }
         Ok(())
-    }
-
-    /// Searches that reach further than this many cells do not look up every cell in reach, most of
-    /// which are empty: there are up to 2^64 of them.
-    const MAX_OFFSET_TO_WALK: i32 = 64;
-
-    /// The cells that hold items and are at most `offset` away from `center` along x and along y,
-    /// in the order in which a walk over all cells finds them.
-    fn occupied_cells_in_range(&self, center: Grid2DIndex, offset: i32) -> Vec<&[usize]> {
-        let reach = offset.unsigned_abs();
-        let mut cells: Vec<_> = self
-            .grid
-            .iter()
-            .filter(|(cell, _)| {
-                cell.idx.abs_diff(center.idx) <= reach && cell.idy.abs_diff(center.idy) <= reach
-            })
-            .collect();
-        cells.sort_unstable_by_key(|(cell, _)| (cell.idx, cell.idy));
-        cells.into_iter().map(|(_, items)| &**items).collect()
     }
 }
