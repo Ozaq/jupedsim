@@ -52,7 +52,7 @@ D5. **Stubs checked in** rather than generated: pybind11-stubgen cannot type PyO
 
 | # | Deviation | Why |
 |---|---|---|
-| V1 | Changing an agent from inside a model callback fails; the C++ allows it | `RefCell`: the agents are borrowed while models run |
+| V1 | Changing an agent from inside a callback of a running step fails with `SimulationError`; the C++ allows it. From Python only a log callback that sets `sim.agent(id).state.x` while a built-in model logs can do this; custom models get read-only wrappers in both versions | the models borrow the agents while they run; allowing it would cost a cell per agent in the hot loops |
 | V2 | A vertical mesh face under a query is an error; in C++ undefined behaviour | no null dereference in Rust |
 | V3 | Overloads got names: `no_geometry_along`, `reroute_to_stage`, `add_steered_agent`, ... | Rust has no overloading (core only, Python unchanged) |
 | V4 | Own Perfetto trace writer: no 8 MB ring buffer that drops events, threads and process are named, thread ids are not those of the OS | replaces the Perfetto SDK; same categories, slices and temp file handling |
@@ -60,6 +60,7 @@ D5. **Stubs checked in** rather than generated: pybind11-stubgen cannot type PyO
 | V6 | Warp driver stepping with negative `num_samples` (only without the constraint check) gives `InvalidValue`; C++ throws `std::length_error` | no equivalent exception |
 | V7 | Walls of 520 m or more exactly on a multiple of 4 m stay closed, see C10 | the C++ result is undefined behaviour and depends on the standard library |
 | V8 | `no_geometry_*` with huge finite ways (1e9) answers at once; the C++ practically hangs, see C5 | not worth reproducing |
+| V9 | `interior_point` in `libfloorfield` no longer uses `geo`'s sweep, see C13 | per the agent the same point bit for bit on 33.6 million random polygons, except where `geo` fails |
 
 C++ tests not ported, because they test C++ mechanics only: the static asserts of `kernel.hpp` and
 `CgalAccessorsExposeStorage`, the move half of `UniqueId.CanBeMovedAndCopied`,
@@ -74,7 +75,7 @@ the main session reproduced it; the others are as reported by the harness agent.
 |---|---|---|
 | C1 | `Region.at("a", 1)` and `Region.at(None, 1)` crash the interpreter with a segfault (first one confirmed) | must raise instead; a crash is not reproduced |
 | C2 | `add_agent` with `radius=inf` segfaults for social force and warp driver: these have no upper bound on the radius, and CGAL's `Surface_sweep_2` dereferences null for an infinite wall query | must raise instead, see V5 |
-| C3 | `agents_in_range(loc, d)` practically hangs for `d` >= 1e6 or `inf`: it visits every grid cell in range | reproduced |
+| C3 | `agents_in_range(loc, d)` practically hangs for `d` >= 1e6 or `inf`: it visits every grid cell in range | answers at once, same agents |
 | C4 | `agents_in_range(loc, -1.0)` returns agents, as the distance is squared | reproduced |
 | C5 | `step.no_geometry_between((1e9, 1e9))` does not return in useful time | to be checked |
 | C7 | `LineSegment::lot_point` is declared but not defined; `NeighborhoodSearch::remove_agent` is unused | dropped |
@@ -83,6 +84,7 @@ the main session reproduced it; the others are as reported by the harness agent.
 | C10 | `cells_from_line_segment` computes 0/0 for a wall exactly on a grid line (multiple of 4 m) and passes the NaN to `std::sort`: undefined behaviour. With libc++, walls from about 520 m lose a cell and `no_geometry_between` sees through 4 m of them (confirmed from Python: obstacle x 40..44, y 20..560, seen through at y 288..291) | fixed, see V7 |
 | C11 | `no_geometry_between(a, b)` is not symmetric for about 2 % of random pairs | reproduced |
 | C12 | `mesh.add_face(mesh_vertex(..), mesh_vertex(..), mesh_vertex(..))` depends on the unspecified evaluation order of arguments, so vertex numbers depend on the compiler | follows clang |
+| C13 | Adding a stage can hang forever or abort the process, if its area covers no cell centre of the floor field: `geo`'s `interior_point` does not return for some ordinary triangles and panics for some flat ones. Hang confirmed from Python: region (-4.96, -4.96)..(5, 5), `Exit` with (0, 0.44435185470512906), (0, 0), (0.14866421279209452, 0). Not in v1.4.3, which has no floor field | fixed, see V9 |
 | C6 | Social force, 1100 agents, dt 0.02: `move_on_surface(): path hit a wall` after 436 iterations | reproduced (same error, same iteration) |
 
 ## Journal
@@ -128,3 +130,12 @@ the main session reproduced it; the others are as reported by the harness agent.
 - CGAL glue so far: 1263 lines of C++ incl. headers. `unsafe` in Rust: the cxx bridges and four
   `Send`/`Sync` impls for the handles.
 - Geometry speed, per the agent: between 45 % faster (`no_geometry_*`) and 10 % slower (walls in range).
+- Simulation core done (opus, 45 min): simulation, routes, floor field routing, all remaining GTest
+  suites. 536 tests pass, none ignored. 5 of 368 C++ tests have no counterpart; they test CGAL or C++
+  language mechanics (`WriteMesh`, `DoesNotSwallowArbitraryTypesImplicitly`,
+  `FormatsPayloadWithToString`, `PolygonConvertsVerbatim`, `CgalAccessorsExposeStorage`).
+- Whole simulations, random scenarios: the agent compared 18,000. Repeated independently with 3,000
+  other seeds, 1.33 million results, all identical. The recording stops when the C++ hangs (C13, twice
+  in 3,000) and has to be resumed after that scenario; the rest of such a scenario is not compared.
+- Speed of whole simulations with 1000 agents on one thread, per the agent: Rust needs 12 % (social
+  force) to 29 % (warp driver) less time than the C++. To be measured again in task 10.
