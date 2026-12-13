@@ -137,7 +137,8 @@ impl From<floorfield::GridInfo> for GridInfo {
 /// speed field, and every destination can override it per region.
 ///
 /// Destinations are solved when they are first asked for, which is why some queries need exclusive
-/// access.
+/// access. Clones share the solved ones, so cloning is cheap; they do not affect each other.
+#[derive(Clone)]
 pub struct FloorfieldRoutingEngine {
     field: MultiRegionFloorfield,
 }

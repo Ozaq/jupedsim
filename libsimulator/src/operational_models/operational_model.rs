@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use std::any::Any;
+
 use crate::{
     agent_view::{AgentStep, AgentView},
     error::{Error, Result},
@@ -99,8 +101,9 @@ pub(super) fn validate_limited_overlap<S: AgentState>(
 ///
 /// The simulation runs its models as [`OperationalModel`]s, which every `Model` is.
 ///
-/// `Sync`, as a simulation may be shared by several threads.
-pub trait Model: Send + Sync {
+/// `Sync`, as a simulation may be shared by several threads. `Clone`, as a fork of a simulation gets
+/// a model of its own: a clone must not share anything that changes.
+pub trait Model: Clone + Send + Sync + 'static {
     /// What the model knows about an agent.
     type State: ModelState;
 
@@ -134,7 +137,7 @@ pub trait Model: Send + Sync {
 /// A model as the simulation sees it: one that takes the states of all models and fails with
 /// [`Error::WrongStateType`] if one is not its own. New models implement [`Model`] instead, which
 /// makes them an `OperationalModel` as well.
-pub trait OperationalModel: Send + Sync {
+pub trait OperationalModel: Any + Send + Sync {
     fn model_type(&self) -> OperationalModelType;
 
     /// See [`Model::compute_next_state`].
@@ -151,6 +154,15 @@ pub trait OperationalModel: Send + Sync {
     /// See [`Model::seed_agent_state`].
     fn seed_agent_state(&mut self, _state: &mut OperationalModelState) -> Result<()> {
         Ok(())
+    }
+
+    /// An independent copy, for [`Simulation::fork`](crate::simulation::Simulation::fork): what one
+    /// of them does later must not show in the other.
+    fn fork(&self) -> Result<Box<dyn OperationalModel>> {
+        Err(Error::Simulation(format!(
+            "The model '{}' cannot be copied.",
+            self.model_type()
+        )))
     }
 }
 
@@ -177,5 +189,9 @@ impl<M: Model> OperationalModel for M {
 
     fn seed_agent_state(&mut self, state: &mut OperationalModelState) -> Result<()> {
         Model::seed_agent_state(self, M::State::of_mut(state)?)
+    }
+
+    fn fork(&self) -> Result<Box<dyn OperationalModel>> {
+        Ok(Box::new(self.clone()))
     }
 }

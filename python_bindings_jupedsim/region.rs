@@ -69,6 +69,11 @@ impl PyRegion {
 
 #[pymethods]
 impl PyRegion {
+    // Nothing can change a region.
+    fn __deepcopy__(slf: Py<Self>, _memo: &Bound<'_, PyAny>) -> Py<Self> {
+        slf
+    }
+
     /// Numeric id of the region in its geometry.
     #[getter]
     fn id(&self) -> usize {

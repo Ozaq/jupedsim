@@ -156,6 +156,16 @@ macro_rules! state_class {
                 self.0.set(state)
             }
 
+            fn __deepcopy__<'py>(
+                slf: &Bound<'py, Self>,
+                memo: &Bound<'py, PyAny>,
+            ) -> PyResult<Bound<'py, Self>> {
+                let state = slf.get().0.read(Clone::clone)?;
+                let copy = $crate::class::new_like(slf, memo)?;
+                copy.get().0.set(state)?;
+                Ok(copy)
+            }
+
             $(
                 #[getter]
                 fn $python(

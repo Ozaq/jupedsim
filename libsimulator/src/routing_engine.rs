@@ -15,6 +15,7 @@ use crate::{
 
 /// Routes to registered destinations along floor fields, and to single locations along the shortest
 /// path on the surface.
+#[derive(Clone)]
 pub struct RoutingEngine {
     pub floorfield: FloorfieldRoutingEngine,
     shortest_path: SurfaceMeshShortestPathRoutingEngine,

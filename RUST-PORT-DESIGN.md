@@ -16,7 +16,7 @@ Goals
   compiled by Cargo. Wheels are built by maturin.
 - Same module structure and names as the C++, Rust idioms inside (enums, `Result`, ownership).
 
-Non-goals: new features, parallelism, API changes, fixing C++ bugs (reproduce and log them),
+Non-goals of the port itself: new features, parallelism, API changes, fixing C++ bugs (reproduce and log them),
 website / V+V / wheel CI workflows.
 
 ## Reference
@@ -92,6 +92,7 @@ Compile flags for the glue: C++20, `-ffp-contract=off`, `-frounding-math` (GCC),
   state, and none sees the enum of all states.
 - `trait OperationalModel`: the same for states of any model, object safe. This is what the simulation
   holds. Every `Model` is one, by a blanket implementation that checks the types of the states.
+  The model written in Python (`PythonModel`) implements it directly, as it is not `Clone`.
 - `OperationalModelState` and `OperationalModelType`: enums with one variant per model, both
   from one table. `SocialForceModelState::of(&state)` gives the state of a model, or
   `Error::WrongStateType`. `CustomModel(CustomModelState)` holds `Arc<dyn CustomState>`
@@ -116,6 +117,20 @@ mutating ones raise `"{} is not allowed while {} is running"`. So `Simulation`'s
 shared borrows are held; the next generation of agents is moved out of its cell. No `unsafe` for
 this. In PyO3 the class is frozen, never borrowed mutably. Anything C++ allowed during a callback
 that this makes an error is a deviation and goes in the log.
+
+## Forks
+
+`Simulation::fork` copies a simulation between two iterations. It is an entry point that must not be
+re-entered, like those that change the simulation. Whatever has an effect on later iterations has to be
+copied: a new field of `Simulation` has to appear in `fork_with`, which the compiler checks, and a
+model has to be `Clone` without sharing anything that changes. Two things are shared: the geometry,
+and the grids, speed fields and solved destinations of the floor field, which are behind `Arc`s and
+replaced, not changed, when there is another owner. The shortest path tree is built anew.
+
+A model written in Python is copied with `copy.deepcopy`, together with the states of all agents and
+in one call, so that references between them stay. Sharing the model would be wrong without anybody
+noticing: many have a random number generator as an attribute. The memo of `deepcopy` maps the old
+simulation to the new one.
 
 ## Floating point
 

@@ -90,6 +90,13 @@ impl Timer {
         Self::default()
     }
 
+    /// A timer without entries that records what this one does.
+    pub fn fresh(&self) -> Self {
+        let timer = Self::new();
+        timer.set_log_level(self.log_level());
+        timer
+    }
+
     /// The entries stay valid even if somebody panicked while holding the lock.
     fn entries(&self) -> MutexGuard<'_, HashMap<String, TimerEntry>> {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)

@@ -101,4 +101,8 @@ impl OperationalModel for HookedModel {
         run(Hook::Seed)?;
         self.0.seed_agent_state(state)
     }
+
+    fn fork(&self) -> Result<Box<dyn OperationalModel>> {
+        Ok(Box::new(Self(self.0.clone())))
+    }
 }

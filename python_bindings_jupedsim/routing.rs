@@ -346,6 +346,11 @@ impl PyLocation {
 
 #[pymethods]
 impl PyLocation {
+    // Nothing can change a location.
+    fn __deepcopy__(slf: Py<Self>, _memo: &Bound<'_, PyAny>) -> Py<Self> {
+        slf
+    }
+
     /// x coordinate in metres.
     #[getter]
     fn x(&self) -> f64 {

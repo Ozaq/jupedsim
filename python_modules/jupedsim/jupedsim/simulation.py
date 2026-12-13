@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 
+import copy
 import types
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from typing import Any, Self, TypeVar
 
 import numpy as np
@@ -142,6 +144,7 @@ class Simulation:
             dt=dt,
             floorfield_options=floorfield_options,
         )
+        self._timer_log_level = timer_log_level
         self._timer = Timer(self._obj, timer_log_level=timer_log_level)
         self._target_descriptions: dict[int, Waypoint | Exit] = {}
         self._reached_targets: list[TargetReachedRecord] = []
@@ -155,6 +158,85 @@ class Simulation:
         # Target id -> iteration from which on its travel times may differ from
         # the last ones handed out by _take_travel_time_changes.
         self._travel_time_changes: dict[int, int] = {}
+
+    def fork(self) -> Self:
+        """Copy the running simulation.
+
+        The copy goes on exactly as this simulation would: with the same calls, both
+        give the same results to the last bit. What happens to one of them does not
+        show in the other. Use it to try several continuations of one state, or to
+        keep a state to go back to.
+
+        .. code:: python
+
+            branch = sim.fork()
+            detour = branch.route("detour")
+            for agent in branch.agents():
+                agent.reroute(route=detour)
+            branch.iterate(1000)  # sim is still where it was
+
+        Agents, targets and routes keep their ids and names. A handle belongs to one
+        simulation; look its counterpart up by id, e.g. ``branch.agent(agent.id)``,
+        ``branch.target(exit_.id)`` or ``branch.route(route.id)``. Regions and
+        locations belong to the geometry, which both share, and work in both. What is
+        added after the fork gets an id no other simulation has, so an agent added to
+        both has a different id in each; give it a name to find it in both.
+
+        A fork is cheap: floor fields are shared until one of the two changes its
+        speed fields. The copy has no trajectory writer, and its :attr:`timer` starts
+        at zero.
+
+        A custom model and the states of its agents are copied with
+        :func:`copy.deepcopy`, see :class:`~jupedsim.CustomOperationalModel`.
+
+        Returns:
+            The copy.
+
+        Raises:
+            SimulationError: if the simulation is closed or iterates, i.e. when called
+                by a model, or if a custom model cannot be copied.
+        """
+        fork = type(self).__new__(type(self))
+
+        def copied(model_and_states):
+            # A model or state that refers to this simulation, or to a handle of it,
+            # refers to the fork in its copy.
+            try:
+                return copy.deepcopy(model_and_states, {id(self): fork})
+            except Exception as error:
+                raise SimulationError(
+                    "fork() copies a custom model and the states of its agents "
+                    "with copy.deepcopy(), which failed: "
+                    f"{type(error).__name__}: {error}. A class can define "
+                    "__deepcopy__() to say how it is copied."
+                ) from error
+
+        fork._obj = self._obj.fork(copied)
+        fork._writer = None
+        fork.__uses_custom_model = self.__uses_custom_model
+        fork._default_state = self._default_state
+        fork._timer_log_level = self._timer_log_level
+        fork._timer = Timer(fork._obj, timer_log_level=self._timer_log_level)
+        fork._target_descriptions = dict(self._target_descriptions)
+        fork._reached_targets = [
+            replace(record, target=RouteTarget(fork, record.target.id))
+            if isinstance(record.target, RouteTarget)
+            else record
+            for record in self._reached_targets
+        ]
+        fork._native_reached_seen = self._native_reached_seen
+        fork._removals = [
+            record
+            if record.exit is None
+            else replace(record, exit=RouteTarget(fork, record.exit.id))
+            for record in self._removals
+        ]
+        fork._routed_targets = list(self._routed_targets)
+        # Whoever asks the fork has not seen the travel times of any target.
+        fork._travel_time_changes = dict.fromkeys(
+            self._routed_targets, self.iteration_count()
+        )
+        return fork
 
     def add_target(
         self, description: Waypoint | Exit, *, name: str = ""

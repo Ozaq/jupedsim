@@ -14,6 +14,7 @@ mod test_clearance_field;
 mod test_custom_model;
 mod test_floorfield;
 mod test_fmt;
+mod test_fork;
 mod test_generic_agent_formatter;
 mod test_geometry;
 mod test_geometry_builder;

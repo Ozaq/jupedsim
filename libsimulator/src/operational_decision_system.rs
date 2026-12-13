@@ -92,6 +92,17 @@ impl OperationalDecisionSystem {
         model.seed_agent_state(state)
     }
 
+    /// For a fork of the simulation, with the copy that `copy` makes of the model.
+    pub fn fork_with(
+        &self,
+        copy: impl FnOnce(&dyn OperationalModel) -> Result<Box<dyn OperationalModel>>,
+    ) -> Result<Self> {
+        Ok(Self {
+            model: AtomicRefCell::new(copy(&**self.model("fork")?)?),
+            model_type: self.model_type,
+        })
+    }
+
     fn model(&self, operation: &str) -> Result<AtomicRef<'_, Box<dyn OperationalModel>>> {
         self.model.try_borrow().map_err(|_| in_use(operation))
     }

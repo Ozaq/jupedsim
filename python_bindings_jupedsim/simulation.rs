@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{any::Any, collections::BTreeMap, sync::Arc};
 
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2};
 use pyo3::{
@@ -24,9 +24,9 @@ use crate::{
     agent::PyAgent,
     class::add_class,
     conversion::{Arg, Load, argument},
-    errors::{call, invalid_value},
+    errors::{call, from_exception, invalid_value},
     geometry::PyGeometry,
-    python_model::{PyOperationalModel, SimulationLink},
+    python_model::{PyOperationalModel, PythonModel, SimulationLink},
     routing::{PyFloorfieldOptions, PyLocation, PySpeedGrid, PyTravelTimeGrid, array},
     transition,
 };
@@ -177,6 +177,36 @@ impl PySimulation {
             simulation,
             geometry: geometry.unbind(),
         })
+    }
+
+    /// An independent copy of the simulation. `copy` is only called for a model written in Python: with
+    /// `(model, states of all agents)`, to return the same copied.
+    fn fork(&self, copy: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let link = SimulationLink::default();
+        let fork = call(|| {
+            self.simulation.fork_with(|model, agents| {
+                match (model as &dyn Any).downcast_ref::<PythonModel>() {
+                    Some(model) => match model.fork_with(agents, copy, &link) {
+                        Ok(model) => Ok(Box::new(model)),
+                        Err(exception) => Err(from_exception(exception)),
+                    },
+                    None => model.fork(),
+                }
+            })
+        })?;
+        let simulation = Arc::new(fork);
+        link.set(&simulation);
+        Ok(Self {
+            simulation,
+            geometry: self.geometry.clone_ref(copy.py()),
+        })
+    }
+
+    // Asked by `copy.deepcopy` and `pickle`.
+    fn __reduce__(&self) -> PyResult<()> {
+        Err(PyTypeError::new_err(
+            "cannot copy or pickle a simulation; Simulation.fork() copies a running one",
+        ))
     }
 
     fn add_waypoint(&self, areas: Arg<Areas>, name: Arg<String>) -> PyResult<u64> {
