@@ -4,59 +4,40 @@
 //! of sweeping rounds. k grows with the number of times the shortest paths
 //! turn: open space settles in a round or two, a maze takes many.
 
-/// Initialises `out` to INFINITY, pins every source cell to zero, and sweeps
-/// to convergence. `sources` are row-major cell indices (`row * width + col`).
-pub fn solve_into(
-    out: &mut [f32],
-    speed_field: &[f32],
-    sources: &[u32],
-    width: usize,
-    height: usize,
-    cell_size: f32,
-) {
-    out.fill(f32::INFINITY);
-    solve_into_seeded(out, speed_field, sources, &[], width, height, cell_size);
-}
-
-/// Like `solve_into`, but source `i` starts at `seed_values[i]` instead of 0:
-/// the arrival time of a wave that entered from elsewhere. Empty
-/// `seed_values` means all zero. A seed is an upper bound, not a pin - a
-/// cheaper route through the grid still lowers it.
+/// Sweeps `out` to the travel times on `speed_field` of a wave that starts from
+/// `seeds`: cells (row-major indices, `row * width + col`), each with its time.
+/// That is 0 at a source, else the arrival time of a wave that entered from
+/// elsewhere. A seed is an upper bound, not a pin - a cheaper route through the
+/// grid still lowers it.
 ///
 /// `out` is not reset: it holds the starting values, and sweeps only ever
 /// lower them. It must be an upper bound on the result:
 /// * INFINITY everywhere: a cold start.
-/// * A previous solution on the same grid and speed field whose sources and
-///   seeds have since only been added to or lowered: a warm start. The result
-///   is the same as from a cold start, but only the cells the change reaches
-///   are relaxed again.
+/// * A previous solution on the same grid and speed field whose seeds have
+///   since only been added to or lowered: a warm start. The result is the same
+///   as from a cold start, but only the cells the change reaches are relaxed
+///   again.
 ///
 /// Anything lower than the result (e.g. a zeroed buffer) is kept as it is:
 /// the sweeps cannot raise it.
-pub fn solve_into_seeded(
+pub fn solve_into(
     out: &mut [f32],
     speed_field: &[f32],
-    sources: &[u32],
-    seed_values: &[f32],
+    seeds: &[(u32, f32)],
     width: usize,
     height: usize,
     cell_size: f32,
 ) {
-    assert!(
-        seed_values.is_empty() || seed_values.len() == sources.len(),
-        "seed_values must be empty or hold one value per source"
-    );
     assert!(
         out.len() == width * height && speed_field.len() == width * height,
         "The output and speed field array must have the dimension of width * height."
     );
 
-    for (i, &s) in sources.iter().enumerate() {
-        if !(is_walkable(speed_field[s as usize])) {
-            continue;
+    for &(cell, t) in seeds {
+        let cell = cell as usize;
+        if is_walkable(speed_field[cell]) {
+            out[cell] = out[cell].min(t);
         }
-        let t = seed_values.get(i).copied().unwrap_or(0.0);
-        out[s as usize] = out[s as usize].min(t);
     }
     // One round sweeps in all four orderings of rows and columns, so a wave
     // travelling in any direction is carried across the grid in one pass.
@@ -185,6 +166,20 @@ mod tests {
     use super::*;
     use crate::geometry::{GridParams, upwind_gradient};
 
+    /// The travel times to `sources`, whatever `out` holds.
+    fn solve(
+        out: &mut [f32],
+        speed_field: &[f32],
+        sources: &[u32],
+        width: usize,
+        height: usize,
+        cell_size: f32,
+    ) {
+        let seeds: Vec<(u32, f32)> = sources.iter().map(|&cell| (cell, 0.0)).collect();
+        out.fill(f32::INFINITY);
+        solve_into(out, speed_field, &seeds, width, height, cell_size);
+    }
+
     /// On a uniform speed field the travel time must equal euclidean distance.
     #[test]
     fn uniform_point_source_matches_euclidean() {
@@ -192,7 +187,7 @@ mod tests {
         let (cx, cy) = (w / 2, h / 2);
         let speed = vec![1.0f32; w * h];
         let mut u = vec![0.0; w * h];
-        solve_into(&mut u, &speed, &[(cy * w + cx) as u32], w, h, 1.0);
+        solve(&mut u, &speed, &[(cy * w + cx) as u32], w, h, 1.0);
 
         // The 4-neighbour Godunov stencil is first order: axis-aligned
         // distances are nearly exact, diagonals are overestimated by a few
@@ -221,8 +216,9 @@ mod tests {
         let sources: Vec<u32> = (0..h as u32).map(|r| r * w as u32).collect(); // left column
         let mut zero = vec![0.0; w * h];
         let mut shifted = vec![f32::INFINITY; w * h];
-        solve_into(&mut zero, &speed, &sources, w, h, 0.5);
-        solve_into_seeded(&mut shifted, &speed, &sources, &vec![3.0; h], w, h, 0.5);
+        solve(&mut zero, &speed, &sources, w, h, 0.5);
+        let seeds: Vec<(u32, f32)> = sources.iter().map(|&cell| (cell, 3.0)).collect();
+        solve_into(&mut shifted, &speed, &seeds, w, h, 0.5);
         for (a, b) in zero.iter().zip(&shifted) {
             assert!((b - a - 3.0).abs() < 1e-12);
         }
@@ -237,17 +233,17 @@ mod tests {
         for r in 0..15 {
             speed[r * w + 15] = 0.0; // a wall with a gap at the top
         }
-        let sources: Vec<u32> = (0..h as u32).map(|r| r * w as u32).collect(); // left column
-        let mut seeds = vec![5.0; h];
+        // The left column.
+        let mut seeds: Vec<(u32, f32)> = (0..h as u32).map(|r| (r * w as u32, 5.0)).collect();
 
         let mut warm = vec![f32::INFINITY; w * h];
-        solve_into_seeded(&mut warm, &speed, &sources, &seeds, w, h, 0.5);
-        seeds[3] = 1.0;
-        seeds[17] = 2.0;
-        solve_into_seeded(&mut warm, &speed, &sources, &seeds, w, h, 0.5);
+        solve_into(&mut warm, &speed, &seeds, w, h, 0.5);
+        seeds[3].1 = 1.0;
+        seeds[17].1 = 2.0;
+        solve_into(&mut warm, &speed, &seeds, w, h, 0.5);
 
         let mut cold = vec![f32::INFINITY; w * h];
-        solve_into_seeded(&mut cold, &speed, &sources, &seeds, w, h, 0.5);
+        solve_into(&mut cold, &speed, &seeds, w, h, 0.5);
         for (i, (a, b)) in warm.iter().zip(&cold).enumerate() {
             assert!(
                 a == b || (a - b).abs() < 1e-12,
@@ -262,7 +258,7 @@ mod tests {
         let (w, h) = (10usize, 1usize);
         let speed = vec![1.0f32; w * h];
         let mut u = vec![f32::INFINITY; w * h];
-        solve_into_seeded(&mut u, &speed, &[0, 5], &[0.0, 100.0], w, h, 1.0);
+        solve_into(&mut u, &speed, &[(0, 0.0), (5, 100.0)], w, h, 1.0);
         assert!(
             (u[5] - 5.0).abs() < 1e-12,
             "seed 100 must drop to 5, got {}",
@@ -280,7 +276,7 @@ mod tests {
             speed[row * w + 10] = 0.0; // wall in column 10, gap in rows 18..21
         }
         let mut u = vec![0.0; w * h];
-        solve_into(&mut u, &speed, &[(10 * w + 2) as u32], w, h, 1.0);
+        solve(&mut u, &speed, &[(10 * w + 2) as u32], w, h, 1.0);
 
         let got = f64::from(u[10 * w + 18]);
         let straight = 16.0;
@@ -307,7 +303,7 @@ mod tests {
         let mut speed = vec![1.0f32; w * h];
         speed[5] = 0.0;
         let mut u = vec![0.0; w * h];
-        solve_into(&mut u, &speed, &[5], w, h, 1.0);
+        solve(&mut u, &speed, &[5], w, h, 1.0);
         assert!(
             u.iter().all(|t| t.is_infinite()),
             "obstacle source emitted: {u:?}"
@@ -320,7 +316,7 @@ mod tests {
         let (w, h) = (8usize, 6usize);
         let speed = vec![1.0f32; w * h];
         let mut u = vec![0.0; w * h];
-        solve_into(&mut u, &speed, &[], w, h, 1.0);
+        solve(&mut u, &speed, &[], w, h, 1.0);
         assert!(u.iter().all(|t| t.is_infinite()));
     }
 
@@ -331,7 +327,7 @@ mod tests {
         let (w, h) = (10usize, 1usize);
         let speed: Vec<f32> = (0..w).map(|j| if j < 5 { 1.0 } else { 2.0 }).collect();
         let mut u = vec![0.0; w * h];
-        solve_into(&mut u, &speed, &[0], w, h, 1.0);
+        solve(&mut u, &speed, &[0], w, h, 1.0);
         // 4 cells at cost 1 to reach cell 4, then 5 cells at cost 0.5.
         assert!((u[4] - 4.0).abs() < 1e-12, "got {}", u[4]);
         assert!((u[9] - 6.5).abs() < 1e-12, "got {}", u[9]);
@@ -370,7 +366,7 @@ mod tests {
         let (cr, cc) = (h / 2, w / 2);
         let speed = vec![1.0f32; w * h];
         let mut u = vec![0.0; w * h];
-        solve_into(&mut u, &speed, &[(cr * w + cc) as u32], w, h, 1.0);
+        solve(&mut u, &speed, &[(cr * w + cc) as u32], w, h, 1.0);
         let grid = unit_grid(w, h);
 
         let (mut max, mut sum, mut n) = (0.0f64, 0.0, 0);
@@ -405,7 +401,7 @@ mod tests {
             speed[row * w + 30] = 0.0; // wall cells x in [30, 31], y in [0, 40]
         }
         let mut u = vec![0.0; w * h];
-        solve_into(&mut u, &speed, &[(20 * w + 10) as u32], w, h, 1.0);
+        solve(&mut u, &speed, &[(20 * w + 10) as u32], w, h, 1.0);
         let grid = unit_grid(w, h);
 
         // The shortest path to a shadow cell bends at the wall's top-right
@@ -438,7 +434,7 @@ mod tests {
         let mut speed = vec![1.0f32; w * h];
         speed[5] = 0.0;
         let mut u = vec![0.0; w * h];
-        solve_into(&mut u, &speed, &[0], w, h, 1.0);
+        solve(&mut u, &speed, &[0], w, h, 1.0);
         assert!(u[5].is_infinite());
         assert!(u[9].is_infinite(), "wall must block the 1D corridor");
     }

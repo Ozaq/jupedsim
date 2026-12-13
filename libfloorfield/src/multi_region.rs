@@ -125,6 +125,25 @@ impl RegionGrid {
         self.walkable[cell as usize]
     }
 
+    /// Solve the region from `seeds`. The first solve starts cold, from
+    /// infinity. A region solved again starts warm, from its `previous` field:
+    /// seeds are only ever added or lowered, never removed or raised, so that
+    /// field is an upper bound on the new one - what `fsm::solve_into` needs -
+    /// and the sweeps only relax what the improved seeds reach. The result is
+    /// the same as from a cold start.
+    fn solve(&self, speed: &[f32], previous: Option<Vec<f32>>, seeds: &[(u32, f32)]) -> Vec<f32> {
+        let mut out = previous.unwrap_or_else(|| vec![f32::INFINITY; self.grid.cell_count()]);
+        fsm::solve_into(
+            &mut out,
+            speed,
+            seeds,
+            self.grid.width as usize,
+            self.grid.height as usize,
+            self.grid.cell_size as f32,
+        );
+        out
+    }
+
     fn row_col(&self, cell: u32) -> (i32, i32) {
         (
             (cell / self.grid.width) as i32,
@@ -743,33 +762,6 @@ impl MultiRegionFloorfield {
             .expect("just set"))
     }
 
-    /// Solve the region `g` from its sources and seeds. The first solve starts
-    /// cold, from infinity. A region solved again starts warm, from its
-    /// `previous` field: seeds are only ever added or lowered, never removed or
-    /// raised, so that field is an upper bound on the new one - what
-    /// `fsm::solve_into_seeded` needs - and the sweeps only relax what the
-    /// improved seeds reach. The result is the same as from a cold start.
-    fn solve_region(
-        &self,
-        g: &RegionGrid,
-        speed: &[f32],
-        previous: Option<Vec<f32>>,
-        sources: &[u32],
-        seeds: &[f32],
-    ) -> Vec<f32> {
-        let mut out = previous.unwrap_or_else(|| vec![f32::INFINITY; g.grid.cell_count()]);
-        fsm::solve_into_seeded(
-            &mut out,
-            speed,
-            sources,
-            seeds,
-            g.grid.width as usize,
-            g.grid.height as usize,
-            self.spec.cell_size as f32,
-        );
-        out
-    }
-
     /// Label-correcting propagation. The destination's cells (`dest_cells`,
     /// per region) are seeds with travel time 0, so the regions holding them
     /// are solved first. Every solve carries arrival times across the region's
@@ -810,16 +802,9 @@ impl MultiRegionFloorfield {
             if pops > budget {
                 return Err(MultiRegionError::NotConverged);
             }
-            let mut sources: Vec<(u32, f32)> = seeds[r].iter().map(|(&c, &t)| (c, t)).collect();
-            sources.sort_unstable_by_key(|&(c, _)| c); // deterministic
-            let (cells, values): (Vec<u32>, Vec<f32>) = sources.into_iter().unzip();
-            let field = self.solve_region(
-                &self.regions[r],
-                speeds[r],
-                fields[r].take(),
-                &cells,
-                &values,
-            );
+            let mut sorted: Vec<(u32, f32)> = seeds[r].iter().map(|(&c, &t)| (c, t)).collect();
+            sorted.sort_unstable_by_key(|&(c, _)| c); // deterministic
+            let field = self.regions[r].solve(speeds[r], fields[r].take(), &sorted);
 
             for &s in &self.out_seams[r] {
                 let seam = &self.seams[s];
