@@ -6,7 +6,7 @@ use crate::{
     agent_generations::AgentGenerations,
     error::Result,
     generic_agent::GenericAgent,
-    geometry::{Geometry, Location, Walk},
+    geometry::{Geometry, Location, Sight, Walk},
     kernel::{Point, Vector},
     line_segment::LineSegment,
     neighborhood_search::NeighborhoodSearch,
@@ -52,20 +52,18 @@ impl<'a> EnvironmentQuery<'a> {
             .try_for_each_in_range(self.agents, from, radius, visit)
     }
 
-    /// Whether the straight horizontal step `direction` from `who` is free of geometry.
-    pub fn no_geometry_along(&self, who: &Location, direction: Vector) -> Result<bool> {
-        self.geometry.no_geometry_along(who, direction)
+    /// See [`Geometry::clearance`].
+    pub fn clearance(&self, who: &Location) -> Result<f64> {
+        self.geometry.clearance(who)
     }
 
-    /// Whether `who` can see `other`.
-    pub fn no_geometry_between(&self, who: &Location, other: &Location) -> Result<bool> {
-        self.geometry.no_geometry_between(who, other)
-    }
-
-    /// True if no wall or seam lies within `distance` of `who`. May answer false although there is
-    /// none: it relies on a coarse lower bound.
-    pub fn no_geometry_in_range(&self, who: &Location, distance: f64) -> Result<bool> {
-        Ok(self.geometry.clearance(who)? > distance)
+    /// What can be seen from `who`, where the clearance is `clearance`.
+    pub fn sight_from(&self, who: &'a Location, clearance: f64) -> Sight<'a> {
+        Sight {
+            geometry: self.geometry,
+            from: who,
+            clearance,
+        }
     }
 
     pub fn line_segments_in_range(

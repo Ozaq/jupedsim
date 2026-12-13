@@ -289,6 +289,69 @@ impl Simulation {
         Ok(self.operational_decision_system.workers().count())
     }
 
+    /// An independent copy that goes on exactly as this simulation would: with equal calls, both give
+    /// equal results, bit for bit. What happens to one of them never shows in the other.
+    ///
+    /// Agents, stages and routes keep their ids, so that an id noted before finds the same thing in
+    /// both. Those added later get ids that are unique in the process, as always: an agent added to
+    /// both has another id in each.
+    ///
+    /// The geometry is shared, and so are the floor fields until one of the two changes them. The
+    /// timers of the copy start at zero, with the log level of this simulation.
+    pub fn fork(&self) -> Result<Self> {
+        self.fork_with(|model, _| model.fork())
+    }
+
+    /// [`Self::fork`], with `copy_model` instead of [`OperationalModel::fork`]. It also gets the
+    /// agents of the copy, for a model whose agents have states that share something when cloned, see
+    /// [`CustomModelState`](crate::operational_models::CustomModelState).
+    ///
+    /// `copy_model` may call back into this simulation, like a callback of the model.
+    pub fn fork_with(
+        &self,
+        copy_model: impl FnOnce(
+            &dyn OperationalModel,
+            &mut [GenericAgent],
+        ) -> Result<Box<dyn OperationalModel>>,
+    ) -> Result<Self> {
+        let _guard = self.enter("fork")?;
+        let _timer = self
+            .timer
+            .scoped_timer_and_trace("Fork", log_level::DETAILED);
+        // Without the previous generation: until the next step replaces it, only agents added later are
+        // looked up there, which it does not have.
+        let mut agents = AgentGenerations::new();
+        agents
+            .current_mut()
+            .extend_from_slice(self.read(&self.agents, "fork")?.current());
+        let operational_decision_system = self
+            .operational_decision_system
+            .fork_with(|model| copy_model(model, agents.current_mut()))?;
+        let routing_engine = self.routing_engine("fork")?.clone();
+        Ok(Self {
+            clock: Mutex::new(self.now()),
+            operational_decision_system,
+            stage_manager: self.copied(&self.stage_manager)?,
+            neighborhood_search: self.copied(&self.neighborhood_search)?,
+            geometry: Arc::clone(&self.geometry),
+            routing_engine: AtomicRefCell::new(Some(routing_engine)),
+            agents: AtomicRefCell::new(agents),
+            marked_for_removal: self.copied(&self.marked_for_removal)?,
+            reached_targets: self.copied(&self.reached_targets)?,
+            removals: self.copied(&self.removals)?,
+            routes: self.copied(&self.routes)?,
+            agent_ids_by_name: self.copied(&self.agent_ids_by_name)?,
+            timer: self.timer.fresh(),
+            running: Mutex::new(None),
+            closed: AtomicBool::new(false),
+        })
+    }
+
+    /// A part of a fork.
+    fn copied<T: Clone>(&self, part: &AtomicRefCell<T>) -> Result<AtomicRefCell<T>> {
+        Ok(AtomicRefCell::new(self.read(part, "fork")?.clone()))
+    }
+
     fn now(&self) -> SimulationClock {
         *lock(&self.clock)
     }

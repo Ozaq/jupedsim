@@ -3,6 +3,7 @@ Basics
 ======
 
 These recipes cover what every simulation needs: setting it up, running it for a given time, receiving its log messages and handling its errors.
+One more shows how to try several continuations of the same state.
 Each recipe shows the complete script.
 
 Run a minimal simulation
@@ -35,6 +36,32 @@ The run stops at 5 s after 500 iterations, with all 4 agents still in the room.
 With ``every_nth_frame=10`` the file holds 10 frames per simulated second.
 
 Full script: :download:`time_and_output.py <basics/time_and_output.py>`
+
+Try several continuations of one state
+======================================
+
+:meth:`~jupedsim.Simulation.fork` copies a running simulation.
+The copy goes on exactly as the original would, and nothing that is changed in one of them affects the other.
+That answers questions of the form *What if ...?* without simulating the common beginning again.
+It also keeps a state to go back to, for example shortly before a problem you want to look at.
+
+Here 60 agents walk to two exits for 3 s.
+Then one fork goes on as planned, while in the other one the west exit is blocked and its agents turn around:
+
+.. literalinclude:: basics/fork.py
+    :language: python
+    :start-after: # [recipe-start]
+    :end-before: # [recipe-end]
+
+The last agent leaves after 12.6 s as planned, and after 17.4 s if the exit is blocked.
+
+Agents, targets and routes have the same ids and names in the fork.
+Handles belong to one simulation, so look them up in the fork, by name as above or by id: ``blocked.agent(agent.id)``.
+Regions and locations work in both.
+A trajectory writer stays with the original.
+To write what a fork does, call the methods of a new writer yourself: ``begin_writing(fork)`` once, and ``write_iteration_state(fork)`` then and after every iteration.
+
+Full script: :download:`fork.py <basics/fork.py>`
 
 Receive log messages
 ====================

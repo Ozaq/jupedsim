@@ -87,6 +87,40 @@ pub struct Geometry {
     region_names: Vec<String>,
 }
 
+/// What can be seen from a location, with the clearance there, which answers most questions.
+#[derive(Clone, Copy)]
+pub struct Sight<'a> {
+    pub geometry: &'a Geometry,
+    pub from: &'a Location,
+    /// [`Geometry::clearance`] of the location.
+    pub clearance: f64,
+}
+
+impl Sight<'_> {
+    /// [`Geometry::no_geometry_along`] from the location.
+    pub fn is_free_along(&self, direction: Vector) -> Result<bool> {
+        // The step stays within the clear disc: it crosses neither a wall nor a seam.
+        if self.clearance > direction.norm() {
+            return Ok(true);
+        }
+        Ok(self
+            .geometry
+            .region_reached(self.from, direction)?
+            .is_some())
+    }
+
+    /// [`Geometry::no_geometry_between`] the location and `other`.
+    pub fn can_see(&self, other: &Location) -> Result<bool> {
+        // The way there crosses neither a wall nor a seam, so it never leaves the region.
+        if self.clearance > distance(self.from.xy(), other.xy()) {
+            return Ok(self.from.region() == other.region());
+        }
+        let way = other.xy() - self.from.xy();
+        let arrival = self.geometry.region_reached(self.from, way)?;
+        Ok(arrival == Some(other.region()))
+    }
+}
+
 impl Geometry {
     /// 3D mesh. Performs auto-split into regions.
     pub fn new(surface: Surface) -> Result<Arc<Self>> {
@@ -285,22 +319,21 @@ impl Geometry {
     /// True iff the straight horizontal step `direction`, taken from `who`, crosses no wall and
     /// does not run off the surface.
     pub fn no_geometry_along(&self, who: &Location, direction: Vector) -> Result<bool> {
-        // The step stays within the clear disc around who: it crosses neither a wall nor a seam.
-        if self.clearance(who)? > direction.norm() {
-            return Ok(true);
-        }
-        Ok(self.region_reached(who, direction)?.is_some())
+        self.sight_from(who)?.is_free_along(direction)
     }
 
     /// True iff `who` can see `other`: the way there has to be clear, and it has to lead to the
     /// mesh face `other` is standing on.
     pub fn no_geometry_between(&self, who: &Location, other: &Location) -> Result<bool> {
-        // The way there crosses neither a wall nor a seam, so it never leaves who's region.
-        if self.clearance(who)? > distance(who.xy(), other.xy()) {
-            return Ok(who.region() == other.region());
-        }
-        let arrival = self.region_reached(who, other.xy() - who.xy())?;
-        Ok(arrival == Some(other.region()))
+        self.sight_from(who)?.can_see(other)
+    }
+
+    fn sight_from<'a>(&'a self, who: &'a Location) -> Result<Sight<'a>> {
+        Ok(Sight {
+            geometry: self,
+            from: who,
+            clearance: self.clearance(who)?,
+        })
     }
 
     /// The region the straight step `direction`, taken from `who`, leads to. `None` if it hits a

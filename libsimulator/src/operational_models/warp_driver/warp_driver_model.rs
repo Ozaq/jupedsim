@@ -201,189 +201,164 @@ struct SpaceTimePoint {
     t: f64,
 }
 
-/// `W_local`: change of reference frame from agent a to agent b. Everything is expressed
-/// relative to a, so a sits at the origin and b at `rel_pos_b`.
-fn warp_local_forward(
-    s: SpaceTimePoint,
-    rel_pos_b: Vector,
-    orient_a: Vector,
-    orient_b: Vector,
-) -> SpaceTimePoint {
-    // Rotate from a's frame to the axis aligned frame around a
-    let cos_a = orient_a.x;
-    let sin_a = orient_a.y;
-    let wx = cos_a * s.x - sin_a * s.y;
-    let wy = sin_a * s.x + cos_a * s.y;
-
-    // ... and on into b's frame
-    let dx = wx - rel_pos_b.x;
-    let dy = wy - rel_pos_b.y;
-    let cos_b = orient_b.x;
-    let sin_b = orient_b.y;
-    SpaceTimePoint {
-        x: cos_b * dx + sin_b * dy,
-        y: -sin_b * dx + cos_b * dy,
-        t: s.t,
-    }
-}
-
-/// `W_v`: velocity shear. In b's frame, x' = x - `speed_b` * t
-fn warp_velocity_forward(s: SpaceTimePoint, speed_b: f64) -> SpaceTimePoint {
-    SpaceTimePoint {
-        x: s.x - speed_b * s.t,
-        ..s
-    }
-}
-
-/// `W_r`: radius scaling (B.7). `W_r(s)` = s ★ (1/α, 1/α, 1).
-fn warp_radius_forward(s: SpaceTimePoint, radius_b: f64) -> SpaceTimePoint {
-    let inv_r = 1.0 / max(radius_b, 1e-6);
-    SpaceTimePoint {
-        x: s.x * inv_r,
-        y: s.y * inv_r,
-        t: s.t,
-    }
-}
-
-/// `W_ts`: time uncertainty. Scale (x,y) by 1/(1 + lambda*t)
-fn warp_time_uncertainty_forward(s: SpaceTimePoint, lambda: f64) -> SpaceTimePoint {
-    let scale = 1.0 / (1.0 + lambda * max(s.t, 0.0));
-    SpaceTimePoint {
-        x: s.x * scale,
-        y: s.y * scale,
-        t: s.t,
-    }
-}
-
-/// B.13: β₁ = 1/(1 + α₁·v/v_pref), β₂ = 1 + α₂·v/v_pref.
+/// The velocity uncertainty (B.13), an anisotropic scaling: compresses x, expands y.
+/// β₁ = 1/(1 + α₁·v/v_pref), β₂ = 1 + α₂·v/v_pref.
 /// Since we use v0 for both current and preferred speed, v/v_pref = 1.
 fn velocity_uncertainty_factors(uncertainty_x: f64, uncertainty_y: f64) -> (f64, f64) {
     (1.0 / (1.0 + uncertainty_x), 1.0 + uncertainty_y)
 }
 
-/// `W_vu`: velocity uncertainty (B.13). Anisotropic scaling:
-/// β₁ = 1/(1 + α₁) compresses x, β₂ = 1 + α₂ expands y.
-fn warp_velocity_uncertainty_forward(
-    s: SpaceTimePoint,
-    uncertainty_x: f64,
-    uncertainty_y: f64,
-) -> SpaceTimePoint {
-    let (beta1, beta2) = velocity_uncertainty_factors(uncertainty_x, uncertainty_y);
-    SpaceTimePoint {
-        x: s.x * beta1,
-        y: s.y * beta2,
-        t: s.t,
-    }
+/// A point of the projected trajectory of agent a with the combined probability of a collision
+/// there and its gradient.
+///
+/// Holds everything in the warps that does not depend on the neighbor: they are computed for every
+/// pair of sample and neighbor.
+#[derive(Clone, Copy, Debug)]
+struct Sample {
+    /// Trajectory point in agent-centric space-time.
+    r: SpaceTimePoint,
+    /// `r` in the axis aligned frame around a.
+    position: Vector,
+    /// Whether `W_th` maps the time to [0, 1].
+    is_within_horizon: bool,
+    /// `W_tu` (B.4) scales x and y by this.
+    beta: f64,
+    /// `W_tu^-1` (B.6) multiplies this with the position to get the part of the gradient in time.
+    gamma: f64,
+    /// What the probability is scaled by (B.5 + B.14): `W_tu^-1(p) = p*beta^2`,
+    /// `W_vu^-1(p) = p*beta1*beta2`.
+    probability_scale: f64,
+    p_total: f64,
+    grad_total: SpaceTimePoint,
 }
 
-/// Full composition: forward from a's frame to b's Intrinsic Field space
-/// Order: `W_local` -> `W_v` -> `W_r` -> `W_ts` -> `W_vu`
-/// Then check `W_th` (time validity)
-struct WarpParams {
-    rel_pos_b: Vector,
-    orient_a: Vector,
-    orient_b: Vector,
-    speed_b: f64,
-    radius_b: f64,
-    lambda: f64,
-    velocity_uncertainty_x: f64,
-    velocity_uncertainty_y: f64,
-    time_horizon: f64,
-}
-
-impl WarpParams {
-    /// Probability scaling (B.5 + B.14): product of inverse probability transforms.
-    /// W_tu^{-1}(p) = p*beta^2, W_vu^{-1}(p) = p*beta1*beta2.
-    fn probability_scale(&self, s_original: SpaceTimePoint) -> f64 {
-        let beta_tu = 1.0 / (1.0 + self.lambda * max(s_original.t, 0.0));
-        let (beta1, beta2) =
-            velocity_uncertainty_factors(self.velocity_uncertainty_x, self.velocity_uncertainty_y);
-        beta_tu * beta_tu * beta1 * beta2
-    }
-
-    /// The first three warps, up to the coordinates `W_ts` starts from.
-    fn forward_to_time_uncertainty(&self, s: SpaceTimePoint) -> SpaceTimePoint {
-        let s = warp_local_forward(s, self.rel_pos_b, self.orient_a, self.orient_b);
-        let s = warp_velocity_forward(s, self.speed_b);
-        warp_radius_forward(s, self.radius_b)
-    }
-
-    fn compose_forward(&self, s: SpaceTimePoint) -> SpaceTimePoint {
-        let s = self.forward_to_time_uncertainty(s);
-        let s = warp_time_uncertainty_forward(s, self.lambda);
-        let s = warp_velocity_uncertainty_forward(
-            s,
-            self.velocity_uncertainty_x,
-            self.velocity_uncertainty_y,
+impl Sample {
+    fn new(r: SpaceTimePoint, orient_a: Vector, parameters: &WarpDriverParameters) -> Self {
+        let lambda = parameters.time_uncertainty;
+        let beta = 1.0 / (1.0 + lambda * max(r.t, 0.0));
+        let (beta1, beta2) = velocity_uncertainty_factors(
+            parameters.velocity_uncertainty_x,
+            parameters.velocity_uncertainty_y,
         );
         // Normalize time: map [0, time_horizon] -> [0, 1]
-        SpaceTimePoint {
-            t: if self.time_horizon > 0.0 {
-                s.t / self.time_horizon
-            } else {
-                0.0
-            },
-            ..s
+        let time = if parameters.time_horizon > 0.0 {
+            r.t / parameters.time_horizon
+        } else {
+            0.0
+        };
+        Self {
+            r,
+            position: Vector::new(
+                orient_a.x * r.x - orient_a.y * r.y,
+                orient_a.y * r.x + orient_a.x * r.y,
+            ),
+            is_within_horizon: !(time < 0.0 || time > 1.0),
+            beta,
+            gamma: -lambda * beta * beta,
+            probability_scale: beta * beta * beta1 * beta2,
+            p_total: 0.0,
+            grad_total: SpaceTimePoint::default(),
         }
     }
 
-    /// Gradient transform: takes 2D gradient from [`IntrinsicField`], returns 3D space-time
+    /// Adds the probability of a collision with another neighbor and its gradient.
+    /// Union formula: p_new = p + p_b - p * p_b
+    fn add(&mut self, p_b: f64, grad_b: SpaceTimePoint) {
+        let p_old = self.p_total;
+        self.p_total = p_old + p_b - p_old * p_b;
+        let grad = &mut self.grad_total;
+        grad.x = grad.x + grad_b.x - p_old * grad_b.x - p_b * grad.x;
+        grad.y = grad.y + grad_b.y - p_old * grad_b.y - p_b * grad.y;
+        grad.t = grad.t + grad_b.t - p_old * grad_b.t - p_b * grad.t;
+    }
+}
+
+/// The full composition of warps from the frame of agent a to the Intrinsic Field space of a
+/// neighbor b, as far as it does not depend on the sample:
+/// `W_local` -> `W_v` -> `W_r` -> `W_tu` -> `W_vu`
+struct Warp {
+    rel_pos_b: Vector,
+    orient_b: Vector,
+    speed_b: f64,
+    inverse_radius: f64,
+    beta1: f64,
+    beta2: f64,
+    /// Rotation from b's frame over the world to a's frame, R_a^T * R_b.
+    cos_ab: f64,
+    sin_ab: f64,
+}
+
+impl Warp {
+    fn new(
+        state_a: &State,
+        orient_a: Vector,
+        neighbor: &NeighborView<'_, State>,
+        parameters: &WarpDriverParameters,
+    ) -> Self {
+        let orient_b = direction_or_default(neighbor.state.orientation);
+        let (beta1, beta2) = velocity_uncertainty_factors(
+            parameters.velocity_uncertainty_x,
+            parameters.velocity_uncertainty_y,
+        );
+        let radius = state_a.radius + neighbor.state.radius; // Minkowski sum
+        Self {
+            rel_pos_b: neighbor.relative_position,
+            orient_b,
+            speed_b: neighbor.state.v0,
+            inverse_radius: 1.0 / max(radius, 1e-6),
+            beta1,
+            beta2,
+            cos_ab: orient_a.x * orient_b.x + orient_a.y * orient_b.y,
+            sin_ab: orient_a.y * orient_b.x - orient_a.x * orient_b.y,
+        }
+    }
+
+    /// The first three warps, up to the coordinates `W_tu` starts from.
+    fn forward_to_time_uncertainty(&self, sample: &Sample) -> Vector {
+        // `W_local`: change of reference frame to b. b is at `rel_pos_b`, a at the origin.
+        let dx = sample.position.x - self.rel_pos_b.x;
+        let dy = sample.position.y - self.rel_pos_b.y;
+        let x = self.orient_b.x * dx + self.orient_b.y * dy;
+        let y = -self.orient_b.y * dx + self.orient_b.x * dy;
+        // `W_v`: velocity shear. In b's frame, x' = x - `speed_b` * t
+        let x = x - self.speed_b * sample.r.t;
+        // `W_r`: radius scaling (B.7). `W_r(s)` = s ★ (1/α, 1/α, 1).
+        Vector::new(x * self.inverse_radius, y * self.inverse_radius)
+    }
+
+    /// The rest of them, given the result `at_tu` of [`Self::forward_to_time_uncertainty`].
+    fn forward_to_field(&self, sample: &Sample, at_tu: Vector) -> Vector {
+        Vector::new(
+            at_tu.x * sample.beta * self.beta1,
+            at_tu.y * sample.beta * self.beta2,
+        )
+    }
+
+    /// Gradient transform: takes the 2D gradient from [`IntrinsicField`], returns the 3D space-time
     /// gradient in a's frame. Applies inverse Jacobians in reverse order.
-    fn compose_gradient_inverse(
-        &self,
-        grad_i: Vector,
-        s_original: SpaceTimePoint,
-    ) -> SpaceTimePoint {
-        // Start with 3-component gradient in Intrinsic Field space: (grad_i.x, grad_i.y, 0)
-        // since dI/dt = 0
-        let mut gx = grad_i.x;
-        let mut gy = grad_i.y;
-        let mut gt = 0.0;
-
-        // Time normalization inverse Jacobian: dt_original = dt_normalized * time_horizon
-        // So dI/dt_original = dI/dt_normalized / time_horizon
-        // But dI/dt = 0, so gt stays 0 at this point. However, the spatial components
-        // pick up time contributions from the velocity shear.
-
+    ///
+    /// In Intrinsic Field space the gradient is (`grad_i.x`, `grad_i.y`, 0), since dI/dt = 0. So the
+    /// time normalization adds nothing, but the other warps pick up time contributions.
+    fn gradient_inverse(&self, grad_i: Vector, sample: &Sample, at_tu: Vector) -> SpaceTimePoint {
         // W_vu^-1: anisotropic scaling (B.15). Inverse scales gradient by the
         // forward factors (beta1, beta2) since J_vu = diag(beta1, beta2, 1).
-        let (beta1, beta2) =
-            velocity_uncertainty_factors(self.velocity_uncertainty_x, self.velocity_uncertainty_y);
-        gx *= beta1;
-        gy *= beta2;
+        let gx = grad_i.x * self.beta1;
+        let gy = grad_i.y * self.beta2;
 
         // W_tu^-1 (B.6): spatial gradient scaled by beta, temporal gets cross-terms.
-        // Coordinates at W_tu input = after W_ref -> W_v -> W_r on s_original.
-        // TODO(perf): compose_forward already computes this intermediate; cache and
-        // reuse instead of recomputing the three warps here. ~15% per-sample saving.
-        let beta = 1.0 / (1.0 + self.lambda * max(s_original.t, 0.0));
-        let s_at_tu = self.forward_to_time_uncertainty(s_original);
-        let gamma1 = -self.lambda * beta * beta * s_at_tu.x;
-        let gamma2 = -self.lambda * beta * beta * s_at_tu.y;
-        let gx_old = gx;
-        let gy_old = gy;
-        gx *= beta;
-        gy *= beta;
-        gt += gamma1 * gx_old + gamma2 * gy_old;
+        let gt = sample.gamma * at_tu.x * gx + sample.gamma * at_tu.y * gy;
+        let gx = gx * sample.beta;
+        let gy = gy * sample.beta;
 
         // W_r^-1: identity (B.9).
 
         // W_v^-1 (B.12): g + (0, 0, -v·g.x).
-        gt -= self.speed_b * gx;
+        let gt = gt - self.speed_b * gx;
 
         // W_local inverse Jacobian: rotate from b's frame back to a's frame
-        let cos_a = self.orient_a.x;
-        let sin_a = self.orient_a.y;
-        let cos_b = self.orient_b.x;
-        let sin_b = self.orient_b.y;
-
-        // Combined rotation: b's frame -> world -> a's frame
-        // R_a^T * R_b applied to gradient
-        let cos_ab = cos_a * cos_b + sin_a * sin_b;
-        let sin_ab = sin_a * cos_b - cos_a * sin_b;
         SpaceTimePoint {
-            x: cos_ab * gx + sin_ab * gy,
-            y: -sin_ab * gx + cos_ab * gy,
+            x: self.cos_ab * gx + self.sin_ab * gy,
+            y: -self.sin_ab * gx + self.cos_ab * gy,
             t: gt,
         }
     }
@@ -392,16 +367,6 @@ impl WarpParams {
 // ============================================================================
 // WarpDriverModel
 // ============================================================================
-
-/// A point of the projected trajectory with the combined probability of a collision there and its
-/// gradient.
-#[derive(Clone, Copy, Debug)]
-struct Sample {
-    /// trajectory point in agent-centric space-time
-    r: SpaceTimePoint,
-    p_total: f64,
-    grad_total: SpaceTimePoint,
-}
 
 #[derive(Clone, Debug)]
 pub struct WarpDriverModel {
@@ -478,51 +443,19 @@ impl WarpDriverModel {
         samples: &mut [Sample],
     ) {
         for neighbor in neighbors {
-            let neighbor_state = &neighbor.state;
-
-            // TODO(perf): WarpParams and all neighbor-derived constants (orientation,
-            // speed, Minkowski radius, rotation matrix cos_ab/sin_ab used in the
-            // gradient inverse) are loop-invariant w.r.t. the sample index. Hoist
-            // them out of the sample loop and precompute once per (ped, neighbor).
-            let wp = WarpParams {
-                rel_pos_b: neighbor.relative_position,
-                orient_a: effective_orient,
-                orient_b: direction_or_default(neighbor_state.orientation),
-                speed_b: neighbor_state.v0,
-                radius_b: current_state.radius + neighbor_state.radius, // Minkowski sum
-                lambda: self.parameters.time_uncertainty,
-                velocity_uncertainty_x: self.parameters.velocity_uncertainty_x,
-                velocity_uncertainty_y: self.parameters.velocity_uncertainty_y,
-                time_horizon: self.parameters.time_horizon,
-            };
-
-            for s in &mut *samples {
-                // Forward warp sample point to neighbor's Intrinsic Field space
-                let warped = wp.compose_forward(s.r);
-
-                // Time validity check: must be in [0, 1] (normalized)
-                if warped.t < 0.0 || warped.t > 1.0 {
-                    continue;
-                }
+            let warp = Warp::new(current_state, effective_orient, neighbor, &self.parameters);
+            for sample in samples.iter_mut().filter(|s| s.is_within_horizon) {
+                let at_tu = warp.forward_to_time_uncertainty(sample);
+                let at = warp.forward_to_field(sample, at_tu);
 
                 // Lookup Intrinsic Field (2D) and apply probability scaling (B.5, B.14)
-                let (intrinsic_p, grad_i) = self.intrinsic_field.sample(warped.x, warped.y);
-                let p_b = intrinsic_p * wp.probability_scale(s.r);
-
+                let (intrinsic_p, grad_i) = self.intrinsic_field.sample(at.x, at.y);
+                let p_b = intrinsic_p * sample.probability_scale;
                 if p_b < 1e-12 {
                     continue;
                 }
-
-                // Transform gradient back to agent's frame
-                let grad_b = wp.compose_gradient_inverse(grad_i, s.r);
-
-                // Union formula: p_new = p + p_b - p * p_b
-                let p_old = s.p_total;
-                s.p_total = p_old + p_b - p_old * p_b;
-                let grad = &mut s.grad_total;
-                grad.x = grad.x + grad_b.x - p_old * grad_b.x - p_b * grad.x;
-                grad.y = grad.y + grad_b.y - p_old * grad_b.y - p_b * grad.y;
-                grad.t = grad.t + grad_b.t - p_old * grad_b.t - p_b * grad.t;
+                let grad_b = warp.gradient_inverse(grad_i, sample, at_tu);
+                sample.add(p_b, grad_b);
             }
         }
     }
@@ -749,15 +682,12 @@ impl Model for WarpDriverModel {
         samples.extend((0..num_samples).map(|i| {
             let t = f64::from(i) * dt_sample;
             let lateral_perturbation = rng.uniform_real(-0.05, 0.05);
-            Sample {
-                r: SpaceTimePoint {
-                    x: speed * t,
-                    y: lateral_perturbation,
-                    t,
-                },
-                p_total: 0.0,
-                grad_total: SpaceTimePoint::default(),
-            }
+            let r = SpaceTimePoint {
+                x: speed * t,
+                y: lateral_perturbation,
+                t,
+            };
+            Sample::new(r, effective_orient, &self.parameters)
         }));
         self.perceive(current_state, effective_orient, &neighbors, &mut samples);
 

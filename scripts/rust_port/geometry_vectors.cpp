@@ -1148,57 +1148,26 @@ void parts()
     for(std::size_t i = pick(12); i > 0; --i) {
         segments.push_back(any_segment(family));
     }
-    // On a grid line, std::sort gets a NaN. With that, it loses cells of long segments. How long
-    // depends on when it stops sorting by insertion.
-#ifdef _LIBCPP_VERSION
-    constexpr double sorted_by_insertion = 400;
-#else
-    constexpr double sorted_by_insertion = 40;
-#endif
-    const auto loses_cells = [](const LineSegment& s) {
-        const auto is_on_grid_line = [](double a, double b) {
-            return a == b && std::fmod(a, cell_extend) == 0;
-        };
-        return (is_on_grid_line(s.p1.x(), s.p2.x()) || is_on_grid_line(s.p1.y(), s.p2.y())) &&
-               distance(s.p1, s.p2) > sorted_by_insertion;
-    };
-    const bool has_gaps = std::any_of(segments.begin(), segments.end(), loses_cells);
     const SegmentGrid grid{segments};
     Words command{};
     command << "grid" << segments;
     answer(command, [&](Words& words) { words << grid.segments().size(); });
     for(int i = 0; i < 6; ++i) {
         const LineSegment s = any_segment(family);
-        answer(Words{} << "cells" << s, [&](Words& words) {
-            if(loses_cells(s)) {
-                words << "!undefined";
-                return;
-            }
-            for(const auto& cell : cells_from_line_segment(s)) {
-                if(!std::isfinite(cell.x()) || !std::isfinite(cell.y())) {
-                    continue; // of a division by zero, nothing is ever looked up there
-                }
-                words << static_cast<std::int64_t>(cell.x()) << static_cast<std::int64_t>(cell.y());
-            }
-        });
         answer(Words{} << "crosses" << s, [&](Words& words) {
-            if(has_gaps || loses_cells(s)) {
-                words << "!undefined";
+            const bool is_crossed = std::any_of(
+                segments.begin(), segments.end(), [&](const auto& w) { return intersects(s, w); });
+            if(grid.intersects_any(s) != is_crossed) {
+                words << "!lost"; // C10 and C17 in RUST-PORT-LOG.md
                 return;
             }
-            words << grid.intersects_any(s);
+            words << is_crossed;
         });
         const double radius = uniform(0, 10);
         answer(Words{} << "around" << s.p1 << radius, [&](Words& words) {
             for(const auto& near : grid.line_segments_in_distance_to(radius, s.p1)) {
                 words << near;
             }
-            words << "|";
-            // Unordered in both versions.
-            const auto candidates = grid.line_segments_in_approx_distance_to(s.p1);
-            std::vector<LineSegment> sorted(std::begin(candidates), std::end(candidates));
-            std::sort(sorted.begin(), sorted.end());
-            words << sorted;
         });
     }
 

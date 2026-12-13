@@ -130,6 +130,16 @@ def test_the_worker_count_can_be_read():
         sim.worker_count
 
 
+def test_a_fork_has_as_many_workers():
+    crowd = Crowd(jps.SocialForceModel(), worker_count=3)
+    fork = crowd.sim.fork()
+    assert fork.worker_count == 3
+    fork.iterate(10)
+    crowd.sim.iterate(10)
+    expected = crowd.sim.agent_locations()[1].tolist()
+    assert fork.agent_locations()[1].tolist() == expected
+
+
 @pytest.mark.parametrize(
     "worker_count, error, message",
     [
@@ -161,20 +171,46 @@ def test_results_do_not_depend_on_the_worker_count(model):
         assert walk(worker_count) == alone
 
 
-def test_results_of_python_models_do_not_depend_on_the_worker_count():
-    def walk(worker_count):
-        calls = []
-        model = Walkers(
-            lambda step: calls.append(
-                (threading.get_ident(), len(step.other_agents_in_range(2.0)))
+def run_program(code):
+    """Runs a program that can use what is in here. What it prints."""
+    result = subprocess.run(
+        [sys.executable, "-c", f"from test_threads import *\n{code}"],
+        env=os.environ
+        | {
+            "PYTHONPATH": os.pathsep.join(
+                [os.path.dirname(__file__), *filter(None, sys.path)]
             )
-        )
-        crowd = Crowd(model, dict, worker_count=worker_count)
-        crowd.sim.iterate(3)
-        assert {thread for thread, _ in calls} == {threading.get_ident()}
-        return crowd.positions(), [count for _, count in calls]
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
 
-    assert walk(4) == walk(0)
+
+def test_python_models_are_only_called_on_the_thread_of_iterate():
+    """In a program of its own: a model that workers call can wait for the GIL
+    forever."""
+    code = """
+def walk(worker_count):
+    calls = []
+
+    def during_step(step):
+        time.sleep(1e-4)
+        neighbors = step.other_agents_in_range(2.0)
+        calls.append((threading.get_ident(), len(neighbors)))
+
+    crowd = Crowd(Walkers(during_step), dict, worker_count=worker_count)
+    for sim in (crowd.sim, crowd.sim.fork()):
+        sim.iterate(3)
+    assert {thread for thread, _ in calls} == {threading.get_ident()}
+    return crowd.positions(), [count for _, count in calls]
+
+assert walk(4) == walk(0)
+print("same")
+"""
+    assert run_program(code) == "same\n"
 
 
 def log_once_per_agent_and_step(crowd):
@@ -309,6 +345,7 @@ def test_threads_wait_for_an_iteration_to_end(worker_count):
         ),
         lambda: sim.add_target(jps.Waypoint([(shapely.box(1, 1, 2, 2), room)])),
         lambda: sim.timer.elapsed_time_us("Total Iteration"),
+        lambda: sim.fork().iterate(),
     ]
     rounds = [0] * len(calls)
     end = time.monotonic() + 3
@@ -338,6 +375,7 @@ def used_by_another_thread(crowd):
             lambda: crowd.agents[0].location.xy,
             lambda: len(crowd.sim.agents_in_range(crowd.room.at(1, 1), 0.5)),
             lambda: crowd.sim.iterate(),
+            lambda: crowd.sim.fork(),
             lambda: crowd.sim.mark_agent_for_removal(crowd.agents[0]),
             lambda: crowd.sim.close(),
         ):
@@ -355,6 +393,7 @@ OUTCOMES_DURING_AN_ITERATION = [
     (1.0, 1.0),
     1,
     "iterate is not allowed while iterate is running",
+    "fork is not allowed while iterate is running",
     "mark_agent_for_removal is not allowed while iterate is running",
     "close is not allowed while iterate is running",
 ]
@@ -401,6 +440,25 @@ def test_callbacks_can_use_the_simulation_of_each_other(warning_callback):
         run_in_thread(iterate, *crowds), run_in_thread(iterate, *crowds[::-1])
     )
     assert [crowd.sim.iteration_count() for crowd in crowds] == [50, 50]
+
+
+def test_a_fork_lets_other_threads_use_the_simulation():
+    """A model written in Python is copied by its own code."""
+    outcomes = []
+
+    class Model(Walkers):
+        def __deepcopy__(self, memo):
+            outcomes.extend(used_by_another_thread(crowd))
+            return Model()
+
+    crowd = Crowd(Model(), dict, agents=3)
+    crowd.sim.fork().iterate()
+    assert outcomes == [
+        outcome.replace("iterate is running", "fork is running")
+        if isinstance(outcome, str)
+        else outcome
+        for outcome in OUTCOMES_DURING_AN_ITERATION
+    ]
 
 
 def test_dropped_states_can_use_the_simulation():
@@ -485,22 +543,16 @@ def test_ctrl_c_ends_iterate_after_an_iteration():
 def test_the_interpreter_can_end_during_an_iteration(worker_count):
     """With a simulation that still exists, and one that a thread works on."""
     code = f"""
-import sys, threading, time
-sys.path.insert(0, {os.path.dirname(__file__)!r})
-from test_threads import Crowd, jps
 crowds = [
     Crowd(jps.WarpDriverModel(), worker_count={worker_count}) for _ in range(2)
 ]
 for crowd in crowds:
     crowd.sim.iterate(2)
-threading.Thread(target=crowds[0].sim.iterate, args=(10**9,), daemon=True).start()
+run_in_thread(crowds[0].sim.iterate, 10**9)
 time.sleep(0.2)
 print("end", flush=True)
 """
-    result = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60
-    )
-    assert (result.returncode, result.stdout) == (0, "end\n"), result.stderr
+    assert run_program(code) == "end\n"
 
 
 # Copies of the process

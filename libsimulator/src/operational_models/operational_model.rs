@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use std::any::Any;
+
 use crate::{
     agent_view::{AgentStep, AgentView},
     error::{Error, Result},
@@ -99,8 +101,9 @@ pub(super) fn validate_limited_overlap<S: AgentState>(
 ///
 /// The simulation runs its models as [`OperationalModel`]s, which every `Model` is.
 ///
-/// `Sync`, as a simulation may be shared by several threads.
-pub trait Model: Send + Sync {
+/// `Sync`, as a simulation may be shared by several threads. `Clone`, as a fork of a simulation gets
+/// a model of its own: a clone must not share anything that changes.
+pub trait Model: Clone + Send + Sync + 'static {
     /// What the model knows about an agent.
     type State: ModelState;
 
@@ -132,7 +135,7 @@ pub trait Model: Send + Sync {
 
     /// Whether several threads may call [`Self::compute_next_state`] at once, for different agents.
     /// That is safe for every model, or it would not compile. Only a model that needs the thread that
-    /// called the simulation, or the order of the agents, as one written in Python does, says no.
+    /// called the simulation, or the order of the agents, says no.
     fn supports_parallel_step(&self) -> bool {
         true
     }
@@ -141,7 +144,7 @@ pub trait Model: Send + Sync {
 /// A model as the simulation sees it: one that takes the states of all models and fails with
 /// [`Error::WrongStateType`] if one is not its own. New models implement [`Model`] instead, which
 /// makes them an `OperationalModel` as well.
-pub trait OperationalModel: Send + Sync {
+pub trait OperationalModel: Any + Send + Sync {
     fn model_type(&self) -> OperationalModelType;
 
     /// See [`Model::compute_next_state`].
@@ -160,9 +163,19 @@ pub trait OperationalModel: Send + Sync {
         Ok(())
     }
 
-    /// See [`Model::supports_parallel_step`].
+    /// See [`Model::supports_parallel_step`]. Not unless it says so: what implements this trait
+    /// itself does that for a reason, e.g. because the model is written in Python.
     fn supports_parallel_step(&self) -> bool {
-        true
+        false
+    }
+
+    /// An independent copy, for [`Simulation::fork`](crate::simulation::Simulation::fork): what one
+    /// of them does later must not show in the other.
+    fn fork(&self) -> Result<Box<dyn OperationalModel>> {
+        Err(Error::Simulation(format!(
+            "The model '{}' cannot be copied.",
+            self.model_type()
+        )))
     }
 }
 
@@ -193,5 +206,9 @@ impl<M: Model> OperationalModel for M {
 
     fn supports_parallel_step(&self) -> bool {
         Model::supports_parallel_step(self)
+    }
+
+    fn fork(&self) -> Result<Box<dyn OperationalModel>> {
+        Ok(Box::new(self.clone()))
     }
 }

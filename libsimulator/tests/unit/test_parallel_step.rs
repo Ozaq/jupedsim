@@ -2,8 +2,10 @@
 //! Not in the C++ suite: whatever the number of workers, a step does the same.
 
 use std::{
+    cell::Cell,
     collections::HashSet,
     panic::{AssertUnwindSafe, catch_unwind},
+    rc::Rc,
     sync::{Arc, Mutex},
     thread,
     time::Duration,
@@ -32,6 +34,7 @@ use simulator::{
 
 use crate::{
     geometry_fixtures::rectangle,
+    hooked_model::{Hook, HookedModel, clear_hooks, set_hook},
     simulation_fixtures::{InARoom, at, fails_with, model, route_to},
     test_logger,
 };
@@ -250,6 +253,39 @@ fn workers_come_back_after_a_fork() {
     assert!(before.is_superset(&threads()) || before.len() < 5);
     process_was_forked();
     assert!(before.is_disjoint(&threads()));
+}
+
+/// One that is an `OperationalModel` itself, as one written in Python is.
+#[test]
+fn a_model_that_does_not_say_otherwise_stays_on_the_thread() {
+    let room = InARoom::new(&rectangle((0., 0.), (20., 20.)), HookedModel::new());
+    let (route, _) = room.route_to((18., 18.));
+    for number in 0..20 {
+        let here = (1.0 + 0.8 * f64::from(number), 5.0);
+        room.add_agent(here, route).unwrap();
+    }
+    let sim = room.sim.with_worker_count(3).unwrap();
+    // The hooks belong to this thread.
+    let calls = Rc::new(Cell::new(0));
+    set_hook(Hook::Compute, {
+        let calls = Rc::clone(&calls);
+        move || {
+            work();
+            calls.set(calls.get() + 1);
+            Ok(())
+        }
+    });
+    sim.iterate().unwrap();
+    clear_hooks();
+    assert_eq!(calls.get(), 20);
+}
+
+#[test]
+fn a_fork_has_as_many_workers() {
+    let sim = InARoom::flat().sim.with_worker_count(3).unwrap();
+    let fork = sim.fork().unwrap();
+    assert_eq!(fork.worker_count().unwrap(), 3);
+    assert_eq!(fork.fork().unwrap().worker_count().unwrap(), 3);
 }
 
 #[test]

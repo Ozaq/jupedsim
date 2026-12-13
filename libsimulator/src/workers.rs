@@ -122,6 +122,16 @@ impl Debug for Workers {
     }
 }
 
+/// The same number, hence the same threads once the clone needs them.
+impl Clone for Workers {
+    fn clone(&self) -> Self {
+        Self {
+            count: self.count,
+            threads: Mutex::new(Threads::NotNeededYet),
+        }
+    }
+}
+
 impl Workers {
     /// Far more than any machine has use for. Catches a number that was meant to be something else.
     pub const MAX_COUNT: usize = 1024;

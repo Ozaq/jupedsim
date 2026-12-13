@@ -2,6 +2,7 @@
 //! What the operational models get to see.
 
 use std::{
+    cell::Cell,
     marker::PhantomData,
     ops::{Deref, DerefMut},
 };
@@ -11,7 +12,7 @@ use crate::{
     error::{Error, Result},
     generic_agent::GenericAgent,
     geometric_functions,
-    geometry::{INTERACTION_HEIGHT, Location, Walk},
+    geometry::{INTERACTION_HEIGHT, Location, Sight, Walk},
     kernel::{Point, Vector, at_offset, distance},
     line_segment::LineSegment,
     operational_models::{AgentState, OperationalModelState},
@@ -151,6 +152,9 @@ pub struct AgentView<'a, S = OperationalModelState> {
     agent: &'a GenericAgent,
     /// `None` in the common case, where neighbors are seen with their own state.
     neighbor_state_mapper: Option<&'a dyn NeighborStateMapper>,
+    /// Where the agent stands. Kept once it is known: models ask for every neighbor whether it can
+    /// be seen.
+    clearance: Cell<Option<f64>>,
     state_type: PhantomData<S>,
 }
 
@@ -160,6 +164,7 @@ impl<'a> AgentView<'a> {
             world,
             agent,
             neighbor_state_mapper: None,
+            clearance: Cell::new(None),
             state_type: PhantomData,
         }
     }
@@ -261,8 +266,7 @@ impl<'a, S> AgentView<'a, S> {
 
     /// Whether the straight line to a point at `relative_position` is free of geometry.
     pub fn no_geometry_along(&self, relative_position: Vector) -> Result<bool> {
-        self.world
-            .no_geometry_along(&self.agent.location, relative_position)
+        self.sight()?.is_free_along(relative_position)
     }
 
     /// Whether `neighbor` can be seen from here. In practice whether the direct path to the
@@ -273,7 +277,20 @@ impl<'a, S> AgentView<'a, S> {
 
     /// The same for the place of a neighbor, see [`NeighborView::location`].
     pub fn can_see(&self, place: &Location) -> Result<bool> {
-        self.world.no_geometry_between(&self.agent.location, place)
+        self.sight()?.can_see(place)
+    }
+
+    fn sight(&self) -> Result<Sight<'a>> {
+        let here = &self.agent.location;
+        let clearance = match self.clearance.get() {
+            Some(clearance) => clearance,
+            None => {
+                let clearance = self.world.clearance(here)?;
+                self.clearance.set(Some(clearance));
+                clearance
+            }
+        };
+        Ok(self.world.sight_from(here, clearance))
     }
 
     /// Wall segments within `distance` of the agent, relative to it. They are turned into
@@ -299,10 +316,7 @@ impl<'a, S> AgentView<'a, S> {
         let here = &self.agent.location;
         let side = direction.normalized().rotate90_deg() * half_width;
         // As the radius check is symmetric, this covers both shoulder lines.
-        if self
-            .world
-            .no_geometry_in_range(here, (side + direction).norm())?
-        {
+        if self.sight()?.clearance > (side + direction).norm() {
             return Ok(WallsAhead::default());
         }
         let mut walls = WallsAhead::default();
@@ -342,8 +356,11 @@ impl<'a, S> AgentView<'a, S> {
         'a: 'b,
     {
         AgentView {
+            world: self.world,
+            agent: self.agent,
             neighbor_state_mapper: Some(states),
-            ..*self
+            clearance: self.clearance.clone(),
+            state_type: PhantomData,
         }
     }
 
@@ -353,6 +370,7 @@ impl<'a, S> AgentView<'a, S> {
             world: self.world,
             agent: self.agent,
             neighbor_state_mapper: self.neighbor_state_mapper,
+            clearance: self.clearance.clone(),
             state_type: PhantomData,
         }
     }

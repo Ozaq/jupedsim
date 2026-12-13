@@ -28,6 +28,17 @@ pub struct SurfaceMeshShortestPathRoutingEngine {
     last_tree: Mutex<Option<(Point3, ShortestPathTree)>>,
 }
 
+/// Without the tree, which cannot be copied. It only saves time.
+impl Clone for SurfaceMeshShortestPathRoutingEngine {
+    fn clone(&self) -> Self {
+        Self {
+            geometry: Arc::clone(&self.geometry),
+            wall_clearance: self.wall_clearance,
+            last_tree: Mutex::new(None),
+        }
+    }
+}
+
 /// A point of a path.
 #[derive(Clone, Copy, Debug)]
 struct Step {

@@ -16,8 +16,8 @@ Goals
   compiled by Cargo. Wheels are built by maturin.
 - Same module structure and names as the C++, Rust idioms inside (enums, `Result`, ownership).
 
-Non-goals: new features, API changes, fixing C++ bugs (reproduce and log them), website / V+V /
-wheel CI workflows. Parallel stepping came after the port, see "Threads".
+Non-goals of the port itself: new features, parallelism, API changes, fixing C++ bugs (reproduce and log them),
+website / V+V / wheel CI workflows. Worker threads came after it, see "Threads".
 
 ## Reference
 
@@ -92,6 +92,7 @@ Compile flags for the glue: C++20, `-ffp-contract=off`, `-frounding-math` (GCC),
   state, and none sees the enum of all states.
 - `trait OperationalModel`: the same for states of any model, object safe. This is what the simulation
   holds. Every `Model` is one, by a blanket implementation that checks the types of the states.
+  The model written in Python (`PythonModel`) implements it directly, as it is not `Clone`.
 - `OperationalModelState` and `OperationalModelType`: enums with one variant per model, both
   from one table. `SocialForceModelState::of(&state)` gives the state of a model, or
   `Error::WrongStateType`. `CustomModel(CustomModelState)` holds `Arc<dyn CustomState>`
@@ -132,8 +133,9 @@ with the operational step. Nothing else is parallel. Results do not depend on `n
   one. Parts are taken in order, so when one fails, all parts before it are computed.
 - What agents log is kept by part. The calling thread hands it to the callbacks afterwards, part by
   part, up to the first agent that failed or panicked, and fails like that one.
-- `Model::supports_parallel_step` is false for models written in Python, also if they delegate to a
-  built-in one. So neighbor mappers never run on a worker.
+- `supports_parallel_step` is false for models written in Python, also if they delegate to a built-in
+  one. So neighbor mappers never run on a worker. It is true for a `Model`, and false for what
+  implements `OperationalModel` itself unless it says otherwise.
 - The threads (rayon) are shared by all simulations with the same `n`, start when first needed and
   end with the last of these simulations. Nobody joins them, so a simulation can be dropped
   anywhere.
@@ -141,17 +143,31 @@ with the operational step. Nothing else is parallel. Results do not depend on `n
   `os.register_at_fork`) lets the child start its own.
 
 **Python threads.** The core never waits: a thread that uses a simulation in use gets an error. Long
-calls release the GIL: `iterate()` unless it takes less than 100 us or the model is written in Python,
-`travel_times()`, building a geometry, creating a simulation. Every simulation (and geometry builder)
-has a lock of its own in the bindings, `Turns`, which does for it what the GIL did:
+calls release the GIL: `iterate()` unless it takes less than 100 us or the model is written in
+Python, `travel_times()`, building a geometry, creating a simulation. Every simulation (and geometry builder) has a lock of its own
+in the bindings, `Turns`, which does for it what the GIL did:
 
 - Whoever calls into the simulator holds it. It is given in the order of arrival.
-- It is given back while code of users runs, i.e. callbacks, models, mappers, `__del__` of states, and
-  taken again afterwards. All such code runs in `run_python`.
+- It is given back while code of users runs, i.e. callbacks, models, mappers, the copying of a model in
+  `fork()`, `__del__` of states, and taken again afterwards. All such code runs in `run_python`.
 - Nobody waits for it with the GIL, and nobody holds two.
 
 So there is no cycle to wait in, and whatever threads could or could not do from within a callback
 when the GIL was held stays the same: reading works, changing is an error, joining them is safe.
+
+## Forks
+
+`Simulation::fork` copies a simulation between two iterations. It is an entry point that must not be
+re-entered, like those that change the simulation. Whatever has an effect on later iterations has to be
+copied: a new field of `Simulation` has to appear in `fork_with`, which the compiler checks, and a
+model has to be `Clone` without sharing anything that changes. Two things are shared: the geometry,
+and the grids, speed fields and solved destinations of the floor field, which are behind `Arc`s and
+replaced, not changed, when there is another owner. The shortest path tree is built anew.
+
+A model written in Python is copied with `copy.deepcopy`, together with the states of all agents and
+in one call, so that references between them stay. Sharing the model would be wrong without anybody
+noticing: many have a random number generator as an attribute. The memo of `deepcopy` maps the old
+simulation to the new one.
 
 ## Floating point
 

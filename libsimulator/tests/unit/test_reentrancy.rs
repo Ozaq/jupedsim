@@ -291,6 +291,12 @@ fn change_everything(world: &World) -> Vec<(&'static str, &'static str, Result<(
             "clear_custom_speed_field",
             sim.clear_custom_speed_field(stage, room),
         ),
+        ("fork", "fork", sim.fork().map(drop)),
+        (
+            "fork_with",
+            "fork",
+            sim.fork_with(|model, _| model.fork()).map(drop),
+        ),
         ("close", "close", sim.close()),
     ]
 }

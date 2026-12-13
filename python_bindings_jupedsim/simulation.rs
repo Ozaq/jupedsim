@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use std::{
+    any::Any,
     collections::BTreeMap,
     sync::{
         Arc,
@@ -31,9 +32,9 @@ use crate::{
     agent::PyAgent,
     class::add_class,
     conversion::{Arg, Load, argument},
-    errors::{call, call_detached, invalid_value},
+    errors::{call, call_detached, from_exception, invalid_value},
     geometry::PyGeometry,
-    python_model::{PyOperationalModel, SimulationLink},
+    python_model::{PyOperationalModel, PythonModel, SimulationLink},
     routing::{PyFloorfieldOptions, PyLocation, PySpeedGrid, PyTravelTimeGrid, array},
     shared_simulation::SharedSimulation,
     transition,
@@ -207,6 +208,38 @@ impl PySimulation {
             has_python_model,
             expected_time: AtomicU64::new(u64::MAX),
         })
+    }
+
+    /// An independent copy of the simulation. `copy` is only called for a model written in Python: with
+    /// `(model, states of all agents)`, to return the same copied.
+    fn fork(&self, copy: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let link = SimulationLink::default();
+        let fork = self.simulation.call(|simulation| {
+            simulation.fork_with(|model, agents| {
+                match (model as &dyn Any).downcast_ref::<PythonModel>() {
+                    Some(model) => match model.fork_with(agents, copy, &link) {
+                        Ok(model) => Ok(Box::new(model)),
+                        Err(exception) => Err(from_exception(exception)),
+                    },
+                    None => model.fork(),
+                }
+            })
+        })?;
+        let simulation = SharedSimulation::new(fork);
+        link.set(&simulation);
+        Ok(Self {
+            simulation,
+            geometry: self.geometry.clone_ref(copy.py()),
+            has_python_model: self.has_python_model,
+            expected_time: AtomicU64::new(u64::MAX),
+        })
+    }
+
+    // Asked by `copy.deepcopy` and `pickle`.
+    fn __reduce__(&self) -> PyResult<()> {
+        Err(PyTypeError::new_err(
+            "cannot copy or pickle a simulation; Simulation.fork() copies a running one",
+        ))
     }
 
     fn add_waypoint(&self, areas: Arg<Areas>, name: Arg<String>) -> PyResult<u64> {

@@ -81,11 +81,6 @@ impl OperationalModel for FailingModel {
         self.model.compute_next_state(current, next, step)
     }
 
-    /// The calls are counted by the thread, in the order of the agents.
-    fn supports_parallel_step(&self) -> bool {
-        false
-    }
-
     fn check_model_constraint(&self, agent: &GenericAgent, view: &AgentView<'_>) -> Result<()> {
         count(&CHECK, "check")?;
         self.model.check_model_constraint(agent, view)

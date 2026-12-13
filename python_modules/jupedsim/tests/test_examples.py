@@ -24,6 +24,10 @@ EXPECTED_OUTPUT = {
         "Stopped at t = 5.00 s after 500 iterations of 0.01 s; 4 agents left"
     ],
     "cookbook/basics/errors": ["0 agents in the simulation"],
+    "cookbook/basics/fork": [
+        "as planned: everyone left after 12.6 s",
+        "blocked: everyone left after 17.4 s",
+    ],
     "cookbook/geometry/obstacles": [ALL_AGENTS_LEFT],
     "cookbook/geometry/from_wkt": [ALL_AGENTS_LEFT],
     "cookbook/geometry/multi_level": [ALL_AGENTS_LEFT],

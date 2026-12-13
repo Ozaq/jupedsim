@@ -18,7 +18,10 @@ use simulator::{
     },
 };
 
-use crate::geometry_fixtures::{self, SingleRoom};
+use crate::{
+    geometry_fixtures::{self, SingleRoom},
+    simulation_fixtures::{fails_with, simulation_on},
+};
 
 struct MinimalState {
     velocity: Vector,
@@ -73,6 +76,14 @@ fn type_is_custom_model() {
         MinimalCustomModel.model_type(),
         OperationalModelType::CustomModel
     );
+}
+
+#[test]
+fn cannot_be_copied_unless_it_says_how() {
+    let sim = simulation_on(&flat_square().geometry, MinimalCustomModel);
+    let text = "The model 'CustomModel' cannot be copied.";
+    assert_eq!(fails_with(sim.fork(), text).to_string(), text);
+    sim.iterate().unwrap();
 }
 
 #[test]

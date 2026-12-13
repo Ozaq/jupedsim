@@ -132,6 +132,7 @@ D5. **Stubs checked in** rather than generated: pybind11-stubgen cannot type PyO
 | V15 | Target areas with coordinates beyond 1e300 are `InvalidValue`. In both versions CGAL crashed with 1e308 | a crash is not reproduced |
 | V16 | `MemoryError` for a region too large for the memory has another text | Rust would end the process; the two allocations whose size the input decides are checked |
 | V17 | Small differences found by the second review: ordering two `Region`s raises `TypeError` from methods that now exist; the Python `Geometry` lives as long as its simulation; no Perfetto messages on stderr; a trace file grows by about 520 bytes per iteration without limit (see V4) | PyO3, own trace writer |
+| V18 | The grid of walls puts a segment into all cells it could touch, with a margin of 1 um, instead of computing and sorting its crossings with the grid lines. `intersects_any` is now the same as testing all walls, so C10 and C17 are gone for good | simpler, 600 lines less with tests, and no list to sort for each line of sight. Other results cannot change: the test of a wall itself is exact |
 
 C++ tests not ported, because they test C++ mechanics only: the static asserts of `kernel.hpp` and
 `CgalAccessorsExposeStorage`, the move half of `UniqueId.CanBeMovedAndCopied`,
@@ -159,7 +160,7 @@ the main session reproduced it; the others are as reported by the harness agent.
 | C14 | Infinite or NaN `force_distance` and NaN `radius` (social force, warp driver) are accepted and reach the wall queries as `0 * inf`. The result depends on compiler and processor: with `force_distance=inf` the C++ moves the agent differently on arm64 Linux (GCC 13) than on x86 Linux, Windows and macOS. Cause read from the code, not debugged | error for non-finite queries (V5), otherwise one result on all systems tested |
 | C15 | Found by the review, same in both versions: `dt` is not checked, a negative one walks agents backwards; if a step fails, agents already marked for removal are gone but not in `removed_agents()`; a cycle simulation, Python model, simulation is never freed; a model is used up even if the constructor of `Simulation` fails | reproduced |
 | C16 | Two tests in `test_vv_runner.py` (`test_executed_copies_are_stripped`, `test_path_left_in_record_is_error`) fail on Windows, with the C++ version too: they expect POSIX paths | not run on Windows in CI |
-| C17 | `SegmentGrid::intersects_any` misses a wall that runs at a slant exactly through a corner of the grid (both coordinates multiples of 4 m), if the way leads through exactly that point: rounding makes the cells of wall and way differ. Found by a property test, confirmed with the C++: 1.5 % of 750,000 constructed crossings. A way a little beside the corner is found. Irrelevant for agents at arbitrary places | reproduced; the test for it is ignored |
+| C17 | `SegmentGrid::intersects_any` misses a wall that runs at a slant exactly through a corner of the grid (both coordinates multiples of 4 m), if the way leads through exactly that point: rounding makes the cells of wall and way differ. Found by a property test, confirmed with the C++: 1.5 % of 750,000 constructed crossings. A way a little beside the corner is found. Irrelevant for agents at arbitrary places | fixed later, see V18 |
 | C6 | Social force, 1100 agents, dt 0.02: `move_on_surface(): path hit a wall` after 436 iterations | reproduced (same error, same iteration) |
 
 **C10 in detail.** A bug of the C++, not of the port: shown with the untouched reference build. For a wall at
@@ -397,3 +398,21 @@ although it took fewer instructions; a comment warns about it.
 State after I1, I2, I3 and the neighborhood search, measured on a quiet machine: 0.60 (centrifugal force) to 0.67
 (motivation) of the cycles of the C++ per step, 1000 agents, one thread. 565 Rust tests, 1437 Python
 tests, golden scenarios identical.
+
+**Second round of performance** (main session), cycles per step of whole simulations, 1000 agents:
+
+- Clearance: every "can I see this neighbor" looked up again how far the agent is from the next wall. Kept in the view now:
+  3 to 9 % fewer instructions.
+- Warp driver: 0.62 to 0.45 of the C++. Per pair of neighbor and sample it computed divisions and rotations that depend on only one
+  of the two. The C++ has two TODOs about it. Same operations in the same order, 570,000 recorded results identical.
+- Grid of walls, see V18: no change for the light models, 6 % fewer instructions for the warp driver. A property test found a
+  division by zero for vertical walls in the second version of it within seconds; the 53 scenarios had not been run with it.
+
+**I5, `fork()`** (opus, 33 min). `Simulation.fork()` gives an independent copy that goes on bit for bit like the original.
+Floor fields are shared until one of the two changes them, so a fork takes 0.04 ms with 1000 agents and 4 million
+cells (per the agent; two forks of 144 agents 0.07 ms in a test of the main session). A Python model and its states are copied with
+`copy.deepcopy`: sharing them went wrong silently for models with a random generator of their own. Ids stay, see D8.
+The structs are copied field by field, so a new field that is forgotten does not compile. Compared after every step with a
+simulation that was never forked, for all built-in models. New in the Python API: `fork()`, and `copy.deepcopy` of
+built-in models, states, geometries, regions and locations. The documentation has a recipe.
+

@@ -92,11 +92,6 @@ impl OperationalModel for HookedModel {
         self.0.compute_next_state(current, next, step)
     }
 
-    /// The hooks belong to the thread of the test.
-    fn supports_parallel_step(&self) -> bool {
-        false
-    }
-
     fn check_model_constraint(&self, agent: &GenericAgent, view: &AgentView<'_>) -> Result<()> {
         run(Hook::Check)?;
         self.0.check_model_constraint(agent, view)
@@ -105,5 +100,9 @@ impl OperationalModel for HookedModel {
     fn seed_agent_state(&mut self, state: &mut OperationalModelState) -> Result<()> {
         run(Hook::Seed)?;
         self.0.seed_agent_state(state)
+    }
+
+    fn fork(&self) -> Result<Box<dyn OperationalModel>> {
+        Ok(Box::new(Self(self.0.clone())))
     }
 }

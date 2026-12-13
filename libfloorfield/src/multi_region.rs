@@ -28,6 +28,7 @@ use geo::{Point, Polygon};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 /// How a field is built from a `RegionGraph`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,6 +86,7 @@ impl std::error::Error for MultiRegionError {}
 type Result<T> = std::result::Result<T, MultiRegionError>;
 
 /// One region's grid on the shared lattice.
+#[derive(Clone)]
 struct RegionGrid {
     grid: GridParams,
     /// Lattice cell of this grid's cell (0, 0).
@@ -181,19 +183,20 @@ enum SourceKind {
     Area,
 }
 
+#[derive(Clone)]
 struct Destination {
-    sources: Vec<Source>,
+    sources: Arc<[Source]>,
     /// Per region: a speed field used instead of the region's default, for
     /// this destination only.
-    speed_override: Vec<Option<Vec<f32>>>,
-    solution: Option<Solution>,
+    speed_override: Vec<Option<Arc<Vec<f32>>>>,
+    solution: Option<Arc<Solution>>,
 }
 
 impl Destination {
     /// Source cells of every region, merged; empty for regions without one.
     fn cells_per_region(&self, region_count: usize) -> Vec<Vec<u32>> {
         let mut cells = vec![Vec::new(); region_count];
-        for s in &self.sources {
+        for s in self.sources.iter() {
             cells[s.region.0].extend_from_slice(&s.cells);
         }
         cells.into_iter().map(|c| unique(c.into_iter())).collect()
@@ -211,11 +214,14 @@ struct Solution {
     halo: Vec<HashSet<u32>>,
 }
 
+/// Cloning is cheap: clones share the grids, the speed fields and the solved
+/// destinations until one of them gets another one. They do not affect each other.
+#[derive(Clone)]
 pub struct MultiRegionFloorfield {
     spec: GridSpec,
-    regions: Vec<RegionGrid>,
-    seams: Vec<SeamCells>,
-    out_seams: Vec<Vec<usize>>,
+    regions: Vec<Arc<RegionGrid>>,
+    seams: Arc<[SeamCells]>,
+    out_seams: Arc<[Vec<usize>]>,
     destinations: Vec<Destination>,
 }
 
@@ -262,7 +268,7 @@ impl MultiRegionFloorfield {
             .collect();
         check_cell_counts(&spec, &boxes)?;
 
-        let regions: Vec<RegionGrid> = graph
+        let regions: Vec<Arc<RegionGrid>> = graph
             .regions
             .iter()
             .zip(&boxes)
@@ -284,19 +290,19 @@ impl MultiRegionFloorfield {
                     &grid,
                     wall_influence_radius,
                 );
-                RegionGrid {
+                Arc::new(RegionGrid {
                     grid,
                     offset,
                     walkable: default_speed.iter().map(|&v| v > 0.0).collect(),
                     default_speed,
                     #[cfg(test)]
                     shape: geometry::polygon(&region.outer, &region.holes),
-                }
+                })
             })
             .collect();
 
         let mut out_seams = vec![Vec::new(); regions.len()];
-        let seams: Vec<SeamCells> = directed
+        let seams: Arc<[SeamCells]> = directed
             .iter()
             .enumerate()
             .map(|(index, seam)| {
@@ -312,7 +318,7 @@ impl MultiRegionFloorfield {
             spec,
             regions,
             seams,
-            out_seams,
+            out_seams: out_seams.into(),
             destinations: Vec::new(),
         };
         ff.check_reachability()?;
@@ -366,7 +372,7 @@ impl MultiRegionFloorfield {
     /// their next query.
     pub fn set_default_speed(&mut self, region: RegionId, values: &[f32]) -> Result<()> {
         let speed = self.checked_speed(region, values)?;
-        self.regions[region.0].default_speed = speed;
+        Arc::make_mut(&mut self.regions[region.0]).default_speed = speed;
         for d in &mut self.destinations {
             if d.speed_override[region.0].is_none() {
                 d.solution = None;
@@ -400,7 +406,7 @@ impl MultiRegionFloorfield {
         self.destination(dest)?;
         let speed = self.checked_speed(region, values)?;
         let d = &mut self.destinations[dest.0];
-        d.speed_override[region.0] = Some(speed);
+        d.speed_override[region.0] = Some(Arc::new(speed));
         d.solution = None;
         Ok(())
     }
@@ -593,6 +599,7 @@ impl MultiRegionFloorfield {
     fn region(&self, region: RegionId) -> Result<&RegionGrid> {
         self.regions
             .get(region.0)
+            .map(|grid| &**grid)
             .ok_or(MultiRegionError::UnknownRegion(region))
     }
 
@@ -741,7 +748,7 @@ impl MultiRegionFloorfield {
 
     fn push_destination(&mut self, sources: Vec<Source>) -> DestinationId {
         self.destinations.push(Destination {
-            sources,
+            sources: sources.into(),
             speed_override: vec![None; self.regions.len()],
             solution: None,
         });
@@ -756,7 +763,7 @@ impl MultiRegionFloorfield {
                 .map(|r| self.speed_of(d, RegionId(r)))
                 .collect();
             let sol = self.solve(&cells, &speeds)?;
-            self.destinations[dest.0].solution = Some(sol);
+            self.destinations[dest.0].solution = Some(Arc::new(sol));
         }
         Ok(self.destinations[dest.0]
             .solution
@@ -2426,6 +2433,49 @@ mod tests {
         ff.set_default_speed(R0, &half).unwrap();
         assert!(ff.destinations[dest.0].solution.is_some(), "invalidated");
         assert_fields_close(&before, &all_travel_times(&mut ff, dest), 1.0);
+    }
+
+    #[test]
+    fn a_clone_shares_what_neither_changes() {
+        let mut ff = split_corridor();
+        let solved = ff.add_point_destination(R1, 19.0, 2.0).unwrap();
+        let before = all_travel_times(&mut ff, solved);
+        let mut clone = ff.clone();
+        let solution = |ff: &MultiRegionFloorfield| ff.destinations[solved.0].solution.clone();
+        assert!(Arc::ptr_eq(
+            &solution(&ff).unwrap(),
+            &solution(&clone).unwrap()
+        ));
+
+        let half = mapped_default(&ff, R0, |_, _, v| 0.5 * v);
+        clone.set_default_speed(R0, &half).unwrap();
+        assert!(solution(&ff).is_some(), "the original was invalidated");
+        assert_eq!(all_travel_times(&mut ff, solved), before);
+        assert_ne!(all_travel_times(&mut clone, solved), before);
+        assert_ne!(ff.default_speed(R0).unwrap(), &half[..]);
+        assert!(Arc::ptr_eq(&ff.regions[1], &clone.regions[1]));
+
+        ff.set_speed_override(
+            R1,
+            solved,
+            &before[1].iter().map(|_| 0.5).collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(!clone.has_speed_override(R1, solved).unwrap());
+        let mut second = ff.clone();
+        second.clear_speed_override(R1, solved).unwrap();
+        assert!(ff.has_speed_override(R1, solved).unwrap());
+        assert_eq!(all_travel_times(&mut second, solved), before);
+
+        // Each numbers its further destinations on its own.
+        let here = ff.add_point_destination(R0, 1.0, 2.0).unwrap();
+        let there = second.add_point_destination(R1, 18.0, 2.0).unwrap();
+        assert_eq!(here, there);
+        assert_ne!(
+            all_travel_times(&mut ff, here),
+            all_travel_times(&mut second, there)
+        );
+        assert!(!clone.has_destination(here));
     }
 
     #[test]

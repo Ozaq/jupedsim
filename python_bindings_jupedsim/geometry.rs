@@ -48,6 +48,11 @@ pub struct PyGeometry(pub Arc<Geometry>);
 
 #[pymethods]
 impl PyGeometry {
+    // Nothing can change a geometry.
+    fn __deepcopy__(slf: Py<Self>, _memo: &Bound<'_, PyAny>) -> Py<Self> {
+        slf
+    }
+
     #[pyo3(signature = (point, /))]
     fn is_valid_location(&self, point: Arg<Point3>) -> PyResult<bool> {
         call(|| self.0.is_valid_location(point.0))
