@@ -2,7 +2,7 @@
 //! Whatever the builder is given, it answers with a geometry or an error, in finite time.
 use proptest::prelude::*;
 use simulator::{
-    geometry::GeometryBuilder,
+    geometry::{GeometryBuilder, RegionId},
     kernel::Point,
     line_segment::LineSegment,
     polygon::{PolyWithHoles, Ring},
@@ -248,7 +248,7 @@ fn play(steps: Vec<Step>) {
                 };
                 let name = name_of(name);
                 if let Ok(id) = builder.add_region(&polygon, height, &name) {
-                    assert_eq!(id, outers.len(), "ids count up");
+                    assert_eq!(id, RegionId(outers.len()), "ids count up");
                     outers.push(outer);
                     names.push(name);
                 }
@@ -266,8 +266,14 @@ fn play(steps: Vec<Step>) {
                     edge_of(outers.get(to), to_edge.unwrap_or(3)),
                 );
                 let name = name_of(name);
-                if let Ok(id) = builder.connect_regions(from, from_segment, to, to_segment, &name) {
-                    assert_eq!(id, outers.len(), "ids count up");
+                if let Ok(id) = builder.connect_regions(
+                    RegionId(from),
+                    from_segment,
+                    RegionId(to),
+                    to_segment,
+                    &name,
+                ) {
+                    assert_eq!(id, RegionId(outers.len()), "ids count up");
                     // Connectors have no ring of their own.
                     outers.push(Vec::new());
                     names.push(name);
@@ -277,8 +283,8 @@ fn play(steps: Vec<Step>) {
                 Ok(geometry) => {
                     assert_eq!(geometry.region_count(), outers.len());
                     for (id, name) in names.iter().enumerate() {
-                        assert_eq!(geometry.region_name(id), name);
-                        assert!(geometry.polygon(id).is_ok());
+                        assert_eq!(geometry.region_name(RegionId(id)), name);
+                        assert!(geometry.polygon(RegionId(id)).is_ok());
                     }
                     let vertices = geometry.vertices();
                     assert!(vertices.iter().all(|v| {

@@ -8,7 +8,7 @@ use simulator::{
     Error,
     floorfield_routing_engine::FloorfieldOptions,
     generic_agent::AgentId,
-    geometry::{Geometry, GeometryBuilder, Location},
+    geometry::{Geometry, GeometryBuilder, Location, RegionId},
     kernel::Point,
     operational_models::{
         CollisionFreeSpeedModelTordeux2016, CollisionFreeSpeedModelTordeux2016State,
@@ -120,7 +120,7 @@ fn square(kind: StageKind, (x, y): (f64, f64)) -> StageDescription {
         kind,
         areas: vec![StageArea {
             polygon: Polygon::new(&ring).unwrap(),
-            region_id: 0,
+            region_id: RegionId(0),
         }],
     }
 }
@@ -166,7 +166,7 @@ fn check_invariants(sim: &Simulation, iterations: u64) -> Result<(), TestCaseErr
     prop_assert_eq!(sim.elapsed_time().unwrap(), DT * iterations as f64);
     let mut names = BTreeSet::new();
     for agent in sim.agents().unwrap().iter() {
-        prop_assert_eq!(agent.location.region(), 0);
+        prop_assert_eq!(agent.location.region(), RegionId(0));
         prop_assert!(
             is_in_the_room(agent.location.xy()),
             "{} left the room",
@@ -267,7 +267,7 @@ fn play(operations: &[Operation]) -> Result<Vec<Vec<String>>, TestCaseError> {
                 };
                 tried += 1;
                 let result = sim
-                    .get_location(Point::new(x, y), 0)
+                    .get_location(Point::new(x, y), RegionId(0))
                     .and_then(|place| sim.add_agent(&place, route, None, state.into(), name));
                 match result {
                     Ok(id) => {
@@ -336,7 +336,7 @@ fn play(operations: &[Operation]) -> Result<Vec<Vec<String>>, TestCaseError> {
             }
             Operation::Reroute { pick, x, y } => {
                 if let Some(&id) = before.get(pick % before.len().max(1))
-                    && let Ok(place) = sim.get_location(Point::new(x, y), 0)
+                    && let Ok(place) = sim.get_location(Point::new(x, y), RegionId(0))
                 {
                     let leaving = sim.agent(id).unwrap().leaving;
                     // An agent that is about to leave cannot be sent anywhere.
@@ -344,7 +344,7 @@ fn play(operations: &[Operation]) -> Result<Vec<Vec<String>>, TestCaseError> {
                 }
             }
             Operation::AgentsInRange { x, y, distance } => {
-                if let Ok(from) = sim.get_location(Point::new(x, y), 0) {
+                if let Ok(from) = sim.get_location(Point::new(x, y), RegionId(0)) {
                     check_agents_in_range(&sim, &from, distance)?;
                 }
             }
@@ -361,7 +361,7 @@ fn play(operations: &[Operation]) -> Result<Vec<Vec<String>>, TestCaseError> {
                     Point::new(x, y + height),
                 ];
                 let polygon = Polygon::new(&ring).unwrap();
-                match sim.agents_in_polygon(&polygon, 0) {
+                match sim.agents_in_polygon(&polygon, RegionId(0)) {
                     Ok(mut found) => {
                         found.sort();
                         let expected: Vec<_> = sim

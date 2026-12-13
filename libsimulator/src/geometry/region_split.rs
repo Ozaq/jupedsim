@@ -112,8 +112,14 @@ struct Patch {
 }
 
 impl Patch {
-    /// The patch of `faces`, which has the id `id` in `patch_of`.
-    fn new(mesh: &SurfaceMesh, faces: &[FaceId], patch_of: &[Option<usize>], id: usize) -> Self {
+    /// The patch of `faces`, which were collected from `seed` and have the id `id` in `patch_of`.
+    fn new(
+        mesh: &SurfaceMesh,
+        seed: FaceId,
+        faces: &[FaceId],
+        patch_of: &[Option<usize>],
+        id: usize,
+    ) -> Self {
         let min_z = faces
             .iter()
             .flat_map(|&f| mesh.face_vertices(f))
@@ -127,7 +133,7 @@ impl Patch {
             })
             .collect();
         Self {
-            seed: *faces.iter().min().expect("a patch has a face"),
+            seed: faces.iter().copied().fold(seed, Ord::min),
             min_z,
             boundary,
             neighbors: Vec::new(),
@@ -201,7 +207,7 @@ fn resplit_exactly_coplanar(
                     .into_iter()
                     .all(|v| coplanar(p0, p1, p2, mesh.point(v)))
         });
-        patches.push(Patch::new(mesh, &patch_faces, patch_of, id));
+        patches.push(Patch::new(mesh, seed, &patch_faces, patch_of, id));
     }
 }
 
@@ -227,17 +233,16 @@ fn grow_planar_patches(mesh: &SurfaceMesh) -> (Vec<usize>, Vec<Patch>) {
         flood_fill(mesh, seed, id, &mut patch_of, &mut patch_faces, |f| {
             plane.fits(mesh, f, normal_of[f.index()])
         });
-        let patch = Patch::new(mesh, &patch_faces, &patch_of, id);
+        let patch = Patch::new(mesh, seed, &patch_faces, &patch_of, id);
         if is_projection_strictly_simple(mesh, &patch.boundary) {
             patches.push(patch);
         } else {
             resplit_exactly_coplanar(mesh, &patch_faces, &mut patch_of, &mut patches);
         }
     }
-    let patch_of = patch_of
-        .into_iter()
-        .map(|patch| patch.expect("a face without a patch became the seed of one"))
-        .collect();
+    let patch_of: Vec<usize> = patch_of.into_iter().flatten().collect();
+    // A face without a patch became the seed of one.
+    debug_assert_eq!(patch_of.len(), mesh.face_count());
     (patch_of, patches)
 }
 
