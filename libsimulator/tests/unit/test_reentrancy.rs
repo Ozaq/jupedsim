@@ -143,6 +143,7 @@ fn read_everything(world: &World) -> Vec<&'static str> {
     assert_eq!(sim.agent_named("anna").unwrap(), None);
     assert!(sim.has_agent(first).unwrap());
     assert_eq!(sim.agent(first).unwrap().id, first);
+    assert_eq!(sim.agent_again(first).unwrap().id, first);
     assert_eq!(sim.agents().unwrap().len(), 2);
     sim.model_type().unwrap();
     assert_eq!(sim.stage(world.stage).unwrap().id, world.stage);
@@ -178,6 +179,7 @@ fn read_everything(world: &World) -> Vec<&'static str> {
         "get_location",
         "has_agent",
         "agent",
+        "agent_again",
         "agents",
         "model_type",
         "stage",
@@ -328,7 +330,8 @@ fn every_public_method_is_called_back() {
         .filter_map(|line| line.split('(').next())
         .collect();
     let world = World::new();
-    let mut called = BTreeSet::from(["new", "agent_mut"]);
+    // `agent_mut`, which calls `agent_again_mut`, has a test of its own below.
+    let mut called = BTreeSet::from(["new", "agent_mut", "agent_again_mut"]);
     called.extend(read_everything(&world));
     called.extend(change_everything(&world).into_iter().map(|call| call.0));
     assert_eq!(methods, called);

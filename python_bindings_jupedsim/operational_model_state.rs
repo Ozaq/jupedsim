@@ -65,7 +65,7 @@ impl<S: BuiltInState> StateCell<S> {
         self.0.read(|place| match place {
             Place::Here(state) => Ok(f(state)),
             Place::Agent(simulation, id) => call(|| {
-                let agent = simulation.get().core().agent(*id)?;
+                let agent = simulation.get().core().agent_again(*id)?;
                 Ok(f(S::of(&agent.state)?))
             }),
         })
@@ -78,7 +78,7 @@ impl<S: BuiltInState> StateCell<S> {
                 Ok(())
             }
             Place::Agent(simulation, id) => call(|| {
-                let mut agent = simulation.get().core().agent_mut(*id)?;
+                let mut agent = simulation.get().core().agent_again_mut(*id)?;
                 f(S::of_mut(&mut agent.state)?);
                 Ok(())
             }),
@@ -239,7 +239,7 @@ macro_rules! built_in_states {
         ) -> PyResult<Bound<'py, PyAny>> {
             let py = simulation.py();
             call(|| {
-                let agent = simulation.get().core().agent(id)?;
+                let agent = simulation.get().core().agent_again(id)?;
                 Ok(match &agent.state {
                     $(OperationalModelState::$variant(_) => {
                         let state = StateCell::of_agent($class::NAME, simulation, id);

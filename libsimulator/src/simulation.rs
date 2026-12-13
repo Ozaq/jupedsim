@@ -846,6 +846,14 @@ impl Simulation {
     pub fn agent(&self, id: AgentId) -> Result<AtomicRef<'_, GenericAgent>> {
         self.check_open("agent")?;
         let _event = tracing::event("Simulation::agent");
+        self.agent_again(id)
+    }
+
+    /// Like [`Self::agent`], for callers that keep the id instead of the reference, as the Python
+    /// objects do: the trace shows how often an agent was asked for, not how often such a caller
+    /// had to find it again.
+    pub fn agent_again(&self, id: AgentId) -> Result<AtomicRef<'_, GenericAgent>> {
+        self.check_open("agent")?;
         let agents = self.read(&self.agents, "agent")?;
         AtomicRef::filter_map(agents, |agents| agents.find(id)).ok_or_else(|| unknown_agent(id))
     }
@@ -865,6 +873,12 @@ impl Simulation {
     pub fn agent_mut(&self, id: AgentId) -> Result<AtomicRefMut<'_, GenericAgent>> {
         self.check_open("agent")?;
         let _event = tracing::event("Simulation::agent");
+        self.agent_again_mut(id)
+    }
+
+    /// [`Self::agent_again`], to change the agent's state.
+    pub fn agent_again_mut(&self, id: AgentId) -> Result<AtomicRefMut<'_, GenericAgent>> {
+        self.check_open("agent")?;
         let agents = self.change(&self.agents, "agent")?;
         AtomicRefMut::filter_map(agents, |agents| agents.find_mut(id))
             .ok_or_else(|| unknown_agent(id))

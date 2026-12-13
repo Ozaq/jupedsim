@@ -37,16 +37,15 @@ pub struct PyAgent {
 impl PyAgent {
     /// Fails if there is no such agent.
     pub fn new(simulation: &Bound<'_, PySimulation>, id: AgentId) -> PyResult<Self> {
-        let agent = Self {
+        call(|| simulation.get().core().agent(id).map(drop))?;
+        Ok(Self {
             simulation: simulation.clone().unbind(),
             id,
-        };
-        agent.read(|_| ())?;
-        Ok(agent)
+        })
     }
 
     fn read<R>(&self, f: impl FnOnce(&GenericAgent) -> R) -> PyResult<R> {
-        call(|| Ok(f(&*self.simulation.get().core().agent(self.id)?)))
+        call(|| Ok(f(&*self.simulation.get().core().agent_again(self.id)?)))
     }
 }
 
