@@ -335,3 +335,30 @@ An exploration with prototypes, asked for by the owner. Nothing of it is in this
 - **Generated stubs**: PyO3 cannot do it well enough yet (80 incomplete types, no default values).
 - Not tried: enum instead of `INVALID` ids, fork and snapshot of a simulation.
 - Not worth it, per the agent: newtypes for units, SIMD (changes results), replacing CGAL piece by piece, WebAssembly, Miri.
+
+## After the port: improvements
+
+The owner asked to realise the improvements on this branch without supervision, and then the
+parallelisation. Rules that stay: bit-identical results, existing Python API and its tests unchanged;
+additions are allowed. Decisions are the main session's; each can be reverted on its own.
+
+| # | Step | Who | Depends on |
+|---|---|---|---|
+| I1 | Models with a typed state, states as one table, guide for new models | opus, high | – |
+| I2 | Enum instead of `INVALID` ids, newtypes for region and destination indices | opus, high | – |
+| I3 | Checks: overflow and debug assertions, `forbid(unsafe_code)`, property tests, licences and advisories | sonnet, high | – |
+| I4 | The state table also drives Python class and stub, if that works without changing behaviour | opus, high | I1 |
+| I5 | `fork()`: an independent copy of a running simulation | opus, high | I1, I2 |
+| P1 | Agents stepped in parallel, with a threshold | opus, high | I1–I5 |
+| P2 | `iterate()` releases the GIL | opus, high | P1 |
+| P3 | Floor fields solved in parallel, parallel tactical step, if measurements justify it | opus, high | P1 |
+| P4 | Thread sanitizer in CI | sonnet, high | P1 |
+| F | Independent review, measurements, log | fable; main session | all |
+
+D8. **Ids stay unique in the process**, not per simulation. With ids per simulation, `sim.agent(17)` with an
+id of another simulation would return some agent, where it raises `NotFoundError` today.
+
+D9. **Parallel stepping is off by default.** Sweeps already run one process per core, and would be slowed down by
+more threads than cores. The setting will be called `worker_count` as in the C++ draft PR #1734, so that
+both could have the same API.
+
