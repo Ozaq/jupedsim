@@ -19,7 +19,11 @@
 //! * Rings come checked (`region_graph`): at least 3 finite points each.
 
 use crate::{Region, Ring};
-use geo::{BoundingRect, Contains, Coord, InteriorPoint, Line, LineString, Point, Polygon};
+use geo::line_intersection::{LineIntersection, line_intersection};
+use geo::{
+    BoundingRect, Contains, Coord, CoordsIter, Intersects, Line, LineString, LinesIter, Point,
+    Polygon,
+};
 use rstar::{AABB, PointDistance, RTreeObject};
 use std::collections::HashSet;
 
@@ -276,12 +280,61 @@ fn line_string(ring: &Ring) -> LineString<f64> {
 }
 
 /// A point guaranteed to lie inside the polygon - unlike its centroid or its
-/// bounding box centre, which can fall outside an L or a ring.
+/// bounding box centre, which can fall outside an L or a ring: the middle of
+/// the widest stretch inside on a horizontal line halfway up.
+///
+/// The same point as `geo::InteriorPoint` gives, bit for bit. That one finds
+/// the crossings with a sweep over all edges, which never ends for a few
+/// ordinary triangles and panics for a few flat ones.
 pub fn interior_point(polygon: &Polygon<f64>) -> [f64; 2] {
-    let p = polygon
-        .interior_point()
+    let bounds = polygon
+        .bounding_rect()
         .expect("a checked ring has at least 3 points");
-    [p.x(), p.y()]
+    let (min, max) = (bounds.min(), bounds.max());
+    // Halfway up, or off a vertex there towards the nearest other one.
+    let mut y = (min.y + max.y) / 2.0;
+    if polygon.coords_iter().any(|p| p.y == y) {
+        let others = polygon.coords_iter().map(|p| p.y).filter(|&o| o != y);
+        if let Some(other) = others.min_by(|a, b| (a - y).abs().total_cmp(&(b - y).abs())) {
+            y = (y + other) / 2.0;
+        }
+    }
+    let scan_line = Line::new(Coord { x: min.x, y }, Coord { x: max.x, y });
+
+    let mut crossings: Vec<f64> = Vec::new();
+    for edge in polygon.lines_iter() {
+        let is_ordered = (edge.start.x, edge.start.y) <= (edge.end.x, edge.end.y);
+        let edge = if is_ordered {
+            edge
+        } else {
+            Line::new(edge.end, edge.start)
+        };
+        match line_intersection(edge, scan_line) {
+            Some(LineIntersection::SinglePoint { intersection, .. }) => {
+                crossings.push(intersection.x)
+            }
+            Some(LineIntersection::Collinear { intersection }) => {
+                crossings.extend([intersection.start.x, intersection.end.x])
+            }
+            None => {}
+        }
+    }
+    crossings.sort_by(f64::total_cmp);
+
+    // The widest stretch between two crossings that is inside, not outside.
+    let mut stretches: Vec<(f64, f64)> = crossings
+        .windows(2)
+        .map(|ends| ((ends[0] + ends[1]) / 2.0, ends[1] - ends[0]))
+        .collect();
+    stretches.sort_by(|a, b| b.1.total_cmp(&a.1));
+    stretches
+        .into_iter()
+        .map(|(x, _)| [x, y])
+        .find(|&[x, y]| polygon.intersects(&Point::new(x, y)))
+        .unwrap_or_else(|| {
+            let first = polygon.exterior()[0];
+            [first.x, first.y]
+        })
 }
 
 /// Axis-aligned bounds of a ring.
@@ -381,6 +434,62 @@ mod tests {
             height: 10,
             cell_size: 1.0,
         }
+    }
+
+    fn closed(points: &[(f64, f64)]) -> Polygon<f64> {
+        Polygon::new(points.to_vec().into(), vec![])
+    }
+
+    #[test]
+    fn interior_point_is_the_one_of_geo() {
+        let shapes: [&[(f64, f64)]; 5] = [
+            &[(0.1, 0.1), (0.3, 0.1), (0.3, 0.3), (0.1, 0.3)],
+            &[(0.13, 0.1), (0.37, 0.21), (0.18, 0.34)],
+            &[(0.18, 0.34), (0.37, 0.21), (0.13, 0.1)],
+            // An L, and a U that is cut twice.
+            &[
+                (0.0, 0.0),
+                (0.3, 0.0),
+                (0.3, 0.1),
+                (0.1, 0.1),
+                (0.1, 0.4),
+                (0.0, 0.4),
+            ],
+            &[
+                (0.0, 0.0),
+                (0.7, 0.0),
+                (0.7, 0.6),
+                (0.4, 0.6),
+                (0.4, 0.1),
+                (0.1, 0.1),
+                (0.1, 0.5),
+                (0.0, 0.5),
+            ],
+        ];
+        for shape in shapes.map(closed) {
+            let expected = geo::InteriorPoint::interior_point(&shape).unwrap();
+            assert_eq!(interior_point(&shape), [expected.x(), expected.y()]);
+        }
+    }
+
+    /// geo does not return from the first, and panics for the second.
+    #[test]
+    fn interior_point_of_triangles_geo_fails_for() {
+        let ordinary = closed(&[
+            (-0.0, 0.44435185470512906),
+            (0.0, 0.0),
+            (0.14866421279209452, -0.0),
+        ]);
+        let [x, y] = interior_point(&ordinary);
+        assert!(ordinary.contains(&Point::new(x, y)));
+
+        let flat = closed(&[
+            (1.000125, 0.700875),
+            (1.000625, 0.7003750000000001),
+            (1.00075, 0.70025),
+        ]);
+        let [x, y] = interior_point(&flat);
+        assert!((1.000125..=1.00075).contains(&x) && (0.70025..=0.700875).contains(&y));
     }
 
     #[test]
