@@ -1,7 +1,67 @@
 # Rust port: development log
 
 What was done, why, and how it was checked. The design is in `RUST-PORT-DESIGN.md`.
-Base: `upstream/master` @ 471f1ef12. Branch: `rust-port`, local only. Started 2026-12-13.
+Base: `upstream/master` @ 471f1ef12. Branches: `rust-port` (local) and `rust-port-ci` (same, pushed
+to the owner's fork for CI). Started 2026-12-13.
+
+## Result
+
+**Is Rust viable for JuPedSim? Yes, technically.** Every comparison with the C++ is bit-identical outside
+the deviations below: 53 recorded scenarios on x86 and arm64 Linux, Windows and macOS, and
+thousands of random simulations on macOS and Linux. The Python API and its tests are unchanged
+except for one list of pybind11 exceptions in `test_stubs.py`.
+
+| | C++ | Rust |
+|---|---|---|
+| Core, lines | 12,700 | 12,900 |
+| Bindings, lines | 3,900 | 5,000 + stubs, now written by hand (2,200) |
+| CGAL glue, lines | – | 1,290 C++ and 700 Rust |
+| Own tests of the core, lines | 7,800 | 11,000 |
+| Build from scratch on this Mac | 2:03 min with tests | about 0:55 min |
+| Wheels per system | 3 | 1 (abi3, 2.3 MB) |
+| 1000 agents, 200 steps, built-in models | 1 | 0.68 (warp driver) to 0.84 of the time |
+
+In favour: same structure as before, no `unsafe` outside the glue, crashes and hangs of the C++ are
+errors now, one build command, behaviour that does not depend on the compiler (the last bits of the
+results still depend on the system's math library, as before).
+
+Against: C++ does not go away, since CGAL stays a runtime dependency. The bindings are larger and the
+hardest code to read, because they imitate pybind11's behaviour. The own trace writer (1,100
+lines) has to be maintained. At least one person has to know Rust and PyO3 well.
+
+**Can an agent do it? Yes, with a reference to compare with.** One round of questions at the start, then about a day
+without the owner; CI on the fork was allowed later. What made it work was the old version as an
+oracle. What the agents got wrong and the checks found: traces kept in memory (review), twice as
+many trace events (comparison), a process abort where the C++ raises `MemoryError` (independent
+review), test data that only fits one math library (review and CI), a wrong line count in a report.
+Agents do not judge whether the team wants to own this code.
+
+| Agent | Model | Minutes |
+|---|---|---|
+| Foundation | opus | 38 |
+| Golden harness | sonnet | 32 |
+| Timing, tracing | sonnet | 11 |
+| Models | opus | 28 |
+| Geometry | opus | 56 |
+| Simulation core | opus | 45 |
+| Python bindings | opus | 77 |
+| Removal of the C++ | sonnet | 33 |
+| Independent review | opus | 18 |
+
+The main session planned, reviewed, merged, checked everything again, and wrote the CI and the last
+fixes.
+
+**Open before this could be merged**
+
+1. `cibuildwheel.yml` and `scripts/ci/gh_build_linux.sh` still expect the C++ build. `rust-port.yml`
+   shows what replaces them.
+2. The website and V+V workflows were not run.
+3. Not tested: Intel Macs, free-threaded Python, the slow tests and the V+V notebooks outside this Mac (and
+   there only 13 of the notebooks).
+4. The random recordings can only be renewed with a build of the C++ version. At the first
+   deliberate change of a model they have to become recordings of the Rust version.
+5. Decisions for the owner: the inherited oddities C15, and whether the bindings may drop pybind11's exact behaviour to
+   become simpler.
 
 ## Plan
 
@@ -40,7 +100,7 @@ and permanent.
 D2. **`Location` without a pointer.** It carries a geometry id; methods take `&Geometry`. Keeps it
 `Copy` and avoids a reference count update per agent copy.
 
-D3. **`RefCell`s inside `Simulation`** instead of `&mut self`, because Python models may read the
+D3. **`RefCell`s inside `Simulation`** (later `AtomicRefCell`s, so that threads can share it) instead of `&mut self`, because Python models may read the
 simulation while it iterates.
 
 D4. **Perfetto SDK replaced** by a small Rust writer. 11 MB of C++ for begin/end events did not seem
@@ -69,6 +129,8 @@ D5. **Stubs checked in** rather than generated: pybind11-stubgen cannot type PyO
 | V12 | A forgotten `super().__init__()` is reported at first use, not at construction; `set_*_callback(None)` clears the callback (C++: later logging fails) | PyO3 |
 | V13 | `test_stubs.py` lost its list of 13 `__init__` exceptions, which were about pybind11's inherited constructor. The only change to an existing test | unused entries count as errors |
 | V14 | Trace events of lambdas are called `Simulation::agent`, not `auto Simulation::agent(GenericAgent::ID)::(anonymous class)::...` | the C++ name is an accident of the macro |
+| V15 | Target areas with coordinates beyond 1e300 are `InvalidValue`. In both versions CGAL crashed with 1e308 | a crash is not reproduced |
+| V16 | `MemoryError` for a region too large for the memory has another text | Rust would end the process; the two allocations whose size the input decides are checked |
 
 C++ tests not ported, because they test C++ mechanics only: the static asserts of `kernel.hpp` and
 `CgalAccessorsExposeStorage`, the move half of `UniqueId.CanBeMovedAndCopied`,
@@ -85,15 +147,17 @@ the main session reproduced it; the others are as reported by the harness agent.
 | C2 | `add_agent` with `radius=inf` segfaults for social force and warp driver: these have no upper bound on the radius, and CGAL's `Surface_sweep_2` dereferences null for an infinite wall query | must raise instead, see V5 |
 | C3 | `agents_in_range(loc, d)` practically hangs for `d` >= 1e6 or `inf`: it visits every grid cell in range | answers at once, same agents |
 | C4 | `agents_in_range(loc, -1.0)` returns agents, as the distance is squared | reproduced |
-| C5 | `step.no_geometry_between((1e9, 1e9))` does not return in useful time | to be checked |
+| C5 | `step.no_geometry_between((1e9, 1e9))` does not return in useful time | answers at once, see V8 |
 | C7 | `LineSegment::lot_point` is declared but not defined; `NeighborhoodSearch::remove_agent` is unused | dropped |
 | C8 | Social force and warp driver accept `radius = NaN`, as every comparison is false | reproduced |
 | C9 | GCFM (often) and social force (once) can compute a NaN movement, mostly with overlapping agents; the next step fails with "point (nan, nan) is outside the bounding box". Cause not traced | reproduced |
-| C10 | `cells_from_line_segment` computes 0/0 for a wall exactly on a grid line (multiple of 4 m) and passes the NaN to `std::sort`: undefined behaviour. With libc++, walls from about 520 m lose a cell and `no_geometry_between` sees through 4 m of them (confirmed from Python: obstacle x 40..44, y 20..560, seen through at y 288..291) | fixed, see V7 |
+| C10 | `cells_from_line_segment` computes 0/0 for a wall exactly on a grid line (multiple of 4 m) and passes the NaN to `std::sort`: undefined behaviour. With libc++, long walls lose a cell and `no_geometry_between` sees through 4 m of them (confirmed from Python: obstacle x 40..44, y 20..560, seen through at y 288..291). Where it starts depends on the sort function: 508 m on macOS, **60 m on Linux (GCC 13 and 15), 124 m on Windows**, measured in CI. Both faces of the wall have to lie on multiples of 4 m, so it is at least 4 m thick. Of the built-in models only the warp driver looks far enough for neighbours; custom models may. The same calculation is in v1.4.3, its effect there was not shown | fixed, see V7 |
 | C11 | `no_geometry_between(a, b)` is not symmetric for about 2 % of random pairs | reproduced |
 | C12 | `mesh.add_face(mesh_vertex(..), mesh_vertex(..), mesh_vertex(..))` depends on the unspecified evaluation order of arguments, so vertex numbers depend on the compiler | follows clang. Confirmed in CI: GCC on x86 and MSVC number some vertices differently, same triangles otherwise |
 | C13 | Adding a stage can hang forever or abort the process, if its area covers no cell centre of the floor field: `geo`'s `interior_point` does not return for some ordinary triangles and panics for some flat ones. Hang confirmed from Python: region (-4.96, -4.96)..(5, 5), `Exit` with (0, 0.44435185470512906), (0, 0), (0.14866421279209452, 0). Not in v1.4.3, which has no floor field | fixed, see V9 |
 | C14 | Infinite or NaN `force_distance` and NaN `radius` (social force, warp driver) are accepted and reach the wall queries as `0 * inf`. The result depends on compiler and processor: with `force_distance=inf` the C++ moves the agent differently on arm64 Linux (GCC 13) than on x86 Linux, Windows and macOS. Cause read from the code, not debugged | error for non-finite queries (V5), otherwise one result on all systems tested |
+| C15 | Found by the review, same in both versions: `dt` is not checked, a negative one walks agents backwards; if a step fails, agents already marked for removal are gone but not in `removed_agents()`; a cycle simulation, Python model, simulation is never freed; a model is used up even if the constructor of `Simulation` fails | reproduced |
+| C16 | Two tests in `test_vv_runner.py` (`test_executed_copies_are_stripped`, `test_path_left_in_record_is_error`) fail on Windows, with the C++ version too: they expect POSIX paths | not run on Windows in CI |
 | C6 | Social force, 1100 agents, dt 0.02: `move_on_surface(): path hit a wall` after 436 iterations | reproduced (same error, same iteration) |
 
 ## Journal
@@ -167,7 +231,7 @@ the main session reproduced it; the others are as reported by the harness agent.
 - Not tested at all: Linux, Windows, Python 3.12 and 3.13, free-threaded Python.
 - C++ removed (sonnet, 33 min, 172 tool calls, 132k tokens): 25,000 lines of C++ and CMake, five
   submodules and Perfetto. Left: the glue (18 files, 2,414 lines) and the generators of test vectors
-  in `scripts/rust_port`, which compile against a build of the old version. Not ported, as nothing
+  in `scripts/rust_port`, which compile against a build of the old version. (Counted again later: 1,289 lines of C++ in the glue.) Not ported, as nothing
   uses them: `tools/remesh.cpp` and two micro-benchmarks of `LineSegment::dist_to`. CMake remains for
   the website. Checked by the main session: list of deleted files, changes to the glue (includes and
   a build hint only), 536 Rust tests, 1433 Python tests, golden scenarios.
@@ -185,3 +249,17 @@ the main session reproduced it; the others are as reported by the harness agent.
 - The C++ aborted on Linux while recording random simulations: C13 again, as a panic in the destructor
   of `geo`.
 - Python 3.12 and 3.13 on this Mac, same wheel: all 1433 regular tests pass.
+- Independent review (opus, 18 min, 121 tool calls, 132k tokens; knew the log, not my opinion): no wrong
+  result, no unsound `unsafe`. Reproduced and fixed: V15, V16. Also fixed: the build now fails if
+  CGAL is configured without threads, which `Sync` relies on; dead functions; leftover wording.
+  Not changed: `OperationalDecisionSystem::run` and `AgentGenerations::step` are only called by the
+  ported tests; some more `pub` functions as well, as in the C++. New: C15.
+- CI complete: Rust tests, clippy and wheels on x86 and arm64 Linux and Windows; 1437 Python tests on
+  both Linux systems with 3.12, 3.13 and 3.14; on Windows all but the two of C16; source
+  distribution. Linux with C++ built by Clang, random inputs: 557 geometries, 50 parts per model and 2,000
+  simulations, all identical. The C++ aborted or hung in 2 of those (C13).
+- GitHub had no arm64 macOS runner free for most jobs; one golden comparison ran there and was
+  identical. Everything else on macOS was checked on the owner's Mac.
+- Benchmark repeated by the main session: seven alternating runs, 1000 agents in a hall with nine pillars,
+  200 steps. Median time Rust / C++: collision free speed 0.81, Tordeux 0.82, motivation 0.84,
+  anticipation 0.81, social force 0.83, centrifugal force 0.73, warp driver 0.68. Set-up 0.94 to 0.99.
