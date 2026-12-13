@@ -416,3 +416,21 @@ The structs are copied field by field, so a new field that is forgotten does not
 simulation that was never forked, for all built-in models. New in the Python API: `fork()`, and `copy.deepcopy` of
 built-in models, states, geometries, regions and locations. The documentation has a recipe.
 
+**P1 and P2, threads** (opus, 75 min). `Simulation(worker_count=n)`: up to n threads help the calling one with the operational
+step. Off by default (D9). The calling thread begins alone, measures, and asks for one helper per 30 us of work
+that is left, so small crowds do not get slower, whatever the model. One pool of threads per number, shared by all
+simulations. `iterate()` releases the GIL. In its place each simulation has a lock of its own, which is
+given back whenever code of the user runs; nobody waits for it while holding the GIL. Surprise: next to a busy Python
+thread, getting the GIL back takes 5 ms each time, which made short iterations 50 times slower; a simulation now
+keeps the GIL for as long as it had to wait for it.
+
+Per the agent, operational step / whole iteration, against no workers: collision free speed with 1000 agents 2.8 / 2.2
+times as fast with 4 workers, warp driver 3.8 / 3.7, with 8 workers 4.6 / 4.4; 30 agents of the light model unchanged.
+Four simulations in four Python threads: 3.4 to 3.7 times the throughput of before.
+
+Checked by the main session: the code of pool and locks read line by line; golden scenarios identical to the C++ with
+0, 3 and 8 workers; 194 rounds of four simulations in threads (1 to 8 workers, 15 to 400 agents, four models)
+while two other threads read and forked them: all as without threads, bit for bit, no hang. 1510 Python tests.
+Known and accepted: lists of reached targets read by another thread during an iteration may be empty; `add_agent` keeps
+the GIL; free-threaded Python is untested.
+
