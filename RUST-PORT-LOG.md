@@ -121,9 +121,9 @@ D5. **Stubs checked in** rather than generated: pybind11-stubgen cannot type PyO
 | V4 | Own Perfetto trace writer: no 8 MB ring buffer that drops events, threads and process are named, thread ids are not those of the OS | replaces the Perfetto SDK; same categories, slices and temp file handling |
 | V5 | Non-finite input to wall queries and `no_geometry_*` is `InvalidValue`. The C++ crashes (+inf wall distance), hangs (infinite ways) or answers arbitrarily (NaN ways) | crashes and hangs are not reproduced. A model that asks with NaN now gets an error where the C++ mostly returned a bool |
 | V6 | Warp driver stepping with negative `num_samples` (only without the constraint check) gives `InvalidValue`; C++ throws `std::length_error` | no equivalent exception |
-| V7 | Walls of 520 m or more exactly on a multiple of 4 m stay closed, see C10 | the C++ result is undefined behaviour and depends on the standard library |
+| V7 | Long walls exactly on a multiple of 4 m stay closed. In the C++ they lose a grid cell, from 60 m of length on Linux, 124 m on Windows, 508 m on macOS, see C10 | the C++ result is undefined behaviour and depends on the standard library |
 | V8 | `no_geometry_*` with huge finite ways (1e9) answers at once; the C++ practically hangs, see C5 | not worth reproducing |
-| V9 | `interior_point` in `libfloorfield` no longer uses `geo`'s sweep, see C13 | per the agent the same point bit for bit on 33.6 million random polygons, except where `geo` fails |
+| V9 | `interior_point` in `libfloorfield` no longer uses `geo`'s sweep, see C13 | per the agent the same point bit for bit on 33.6 million random polygons, except where `geo` fails. The second review repeated it on 200,000 others: `geo` hung on 5, panicked on 47, and 3 gave another point: two self-touching polygons and one with a coordinate -0.0, for which `geo` returns a corner instead of an interior point |
 | V10 | Wrong arguments: same exception type as before, other text (pybind11's lists the C++ signatures, ours says what was expected). Also other texts for classes without constructor and for a model that was already used | the texts are pybind11's |
 | V11 | Other exception types in corner cases: `radius=nan` in the states of social force and warp driver gives `InvalidValueError` (C++: `SimulationError`, `JupedsimInternalError`), see V5; `compute_next_state(state, None)` `InvalidTypeError`, a `TypeError`; `region(2**70)` and surrogate names `NotFoundError` (C++: `RuntimeError`); a transition description of the wrong type `TypeError` (C++: `RuntimeError`); `BoundaryIndex.query` with a location of another geometry `InvalidValueError`; using a model from its own neighbour mapper `SimulationError` | more precise, or no equivalent |
 | V12 | A forgotten `super().__init__()` is reported at first use, not at construction; `set_*_callback(None)` clears the callback (C++: later logging fails) | PyO3 |
@@ -131,6 +131,7 @@ D5. **Stubs checked in** rather than generated: pybind11-stubgen cannot type PyO
 | V14 | Trace events of lambdas are called `Simulation::agent`, not `auto Simulation::agent(GenericAgent::ID)::(anonymous class)::...` | the C++ name is an accident of the macro |
 | V15 | Target areas with coordinates beyond 1e300 are `InvalidValue`. In both versions CGAL crashed with 1e308 | a crash is not reproduced |
 | V16 | `MemoryError` for a region too large for the memory has another text | Rust would end the process; the two allocations whose size the input decides are checked |
+| V17 | Small differences found by the second review: ordering two `Region`s raises `TypeError` from methods that now exist; the Python `Geometry` lives as long as its simulation; no Perfetto messages on stderr; a trace file grows by about 520 bytes per iteration without limit (see V4) | PyO3, own trace writer |
 
 C++ tests not ported, because they test C++ mechanics only: the static asserts of `kernel.hpp` and
 `CgalAccessorsExposeStorage`, the move half of `UniqueId.CanBeMovedAndCopied`,
@@ -145,7 +146,7 @@ the main session reproduced it; the others are as reported by the harness agent.
 |---|---|---|
 | C1 | `Region.at("a", 1)` and `Region.at(None, 1)` crash the interpreter with a segfault (first one confirmed) | must raise instead; a crash is not reproduced |
 | C2 | `add_agent` with `radius=inf` segfaults for social force and warp driver: these have no upper bound on the radius, and CGAL's `Surface_sweep_2` dereferences null for an infinite wall query | must raise instead, see V5 |
-| C3 | `agents_in_range(loc, d)` practically hangs for `d` >= 1e6 or `inf`: it visits every grid cell in range | answers at once, same agents |
+| C3 | `agents_in_range(loc, d)` practically hangs for `d` >= 1e6: it visits every grid cell in range. For `inf` and 1e300 it returns `[]` after about 40 s, because the number of cells overflows | answers at once, with the agents in range |
 | C4 | `agents_in_range(loc, -1.0)` returns agents, as the distance is squared | reproduced |
 | C5 | `step.no_geometry_between((1e9, 1e9))` does not return in useful time | answers at once, see V8 |
 | C7 | `LineSegment::lot_point` is declared but not defined; `NeighborhoodSearch::remove_agent` is unused | dropped |
@@ -304,3 +305,33 @@ geometry, 400 agents 0.6 m apart. The one of the first day used a stand-in geome
   CGAL's visibility, for both versions. The share may be smaller on Linux, which looks these tables up differently
   (not measured).
 - Checked after the changes: 538 Rust tests, 1437 Python tests, golden scenarios identical.
+
+### Second review (fable, 42 min, 197 tool calls, 344k tokens)
+Of the whole port, asked for by the owner. No defect in behaviour. What it criticised and what became of it:
+
+- `check_parity.py` compared only the type of errors, not texts and base classes. True. Now it compares both,
+  except for `TypeError`s about arguments (V10) and three listed entries. Applied to the recordings of all four
+  systems it found two more differences, both of V10. So nothing was hidden.
+- The workflow would not have run on master. Triggers added. It still has no macOS wheel, for lack of runners.
+- The random recordings are only compared on arm64 Macs. Unchanged, see open point 4: once the comparison with
+  the C++ is no longer wanted, each system should get a recording of the Rust version.
+- An exception in two predicates of the glue would have ended the process. Nobody found an input that
+  causes one. Now it would be a Python exception.
+- `geometry_vectors.rs` skipped whatever the C++ side marked. Now only the one expected mark is allowed.
+- Corrected above: V7, V9, C3. New: V17.
+
+### What else Rust offers here (fable, 37 min, 173 tool calls, 239k tokens)
+An exploration with prototypes, asked for by the owner. Nothing of it is in this branch. The patches are in
+`../rust-port-prototypes`.
+
+- **Parallel stepping** (rayon, 142 lines, no new `unsafe`): checked again on the state after the
+  performance work. Golden scenarios identical to the C++ with 1 and with 8 threads. 1000 agents, 4
+  performance cores: 2.5 times as fast on 4 threads for collision free speed, 2.2 social force, 2.8 centrifugal
+  force, 3.5 warp driver. With 30 agents it is 2 to 3 times slower (per the agent), so it needs a threshold. The C++ draft
+  PR #1734 has nearly the same design; what Rust adds is that the compiler rejects data races.
+- **Releasing the GIL** in `iterate`: 4 simulations on 4 Python threads took a third of the time (per the agent).
+- **Models with a typed state, state as one table** (`Model` trait, `model_state!`): two models converted, no
+  casts in the model any more, a state of 16 lines instead of 50. Golden scenarios identical.
+- **Generated stubs**: PyO3 cannot do it well enough yet (80 incomplete types, no default values).
+- Not tried: enum instead of `INVALID` ids, fork and snapshot of a simulation.
+- Not worth it, per the agent: newtypes for units, SIMD (changes results), replacing CGAL piece by piece, WebAssembly, Miri.

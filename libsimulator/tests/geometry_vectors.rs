@@ -448,6 +448,9 @@ fn geometry_gives_the_same_bits_as_the_cpp_version() {
             continue;
         }
         if expected.starts_with('!') {
+            // Crashes and hangs are only recorded on request, see --wild.
+            let is_own_recording = env::var_os("JPS_GEOMETRY_VECTORS").is_none();
+            assert!(!is_own_recording || expected == "!undefined", "{line}");
             let key = format!(
                 "{command} {expected} -> {}",
                 full.split(' ').next().unwrap()

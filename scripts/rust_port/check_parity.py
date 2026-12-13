@@ -18,8 +18,17 @@ import zlib
 
 import numpy as np
 
-# Log entries whose error has another type in Rust (V11).
-OTHER_TYPE = {"direct.compute_none_step"}
+# Wrong arguments: the text lists the C++ signatures in C++ (V10).
+TYPE_ERROR = [
+    "builtins.TypeError",
+    ["TypeError", "Exception", "BaseException", "object"],
+]
+# Log entries with another text or type of error in Rust (V10, V11).
+OTHER_ERROR = {
+    "direct.compute_none_step",
+    "model.class_not_instance",
+    "model.reuse",
+}
 # Results of wall queries with non-finite numbers, which are errors in Rust (V5).
 NON_FINITE_QUERIES = "custom.bad_view_args.results"
 # Parameters that lead to such queries. What the C++ does with them depends on
@@ -91,8 +100,14 @@ def differences(a, b, label):
         return
     error_a, error_b = error_of(a), error_of(b)
     if error_a is not None and error_b is not None:
-        if error_a[0] != error_b[0] and label not in OTHER_TYPE:
-            yield f"{label}: {error_a[0]} / {error_b[0]}"
+        # Type, base classes, text and arguments.
+        is_about_arguments = error_a[:2] == error_b[:2] == TYPE_ERROR
+        if (
+            error_a != error_b
+            and not is_about_arguments
+            and label not in OTHER_ERROR
+        ):
+            yield f"{label}: {str(error_a)[:300]} / {str(error_b)[:300]}"
     elif error_b is not None and label == NON_FINITE_QUERIES:
         return
     elif type(a) is type(b) is dict and a.keys() == b.keys():

@@ -254,7 +254,7 @@ Broken internal invariants come back as an `Internal` error instead of a panic, 
 - **Clear module boundaries.** Each module above does one job, and the solver knows nothing about regions.
 - **Exactness where it matters.** The multi-region result equals the single-grid result, a warm start equals a cold start, and the point-in-region test is exact.
 - **Validation at the edges.** Bad input is rejected before allocation, and nothing panics across the FFI.
-- **Tests encode the numerics.** 69 Rust tests cover the expected first-order error (distance and gradient angle), seeding, warm starts, walls with gaps and seams with holes, speed fields and their invalidation, seam-cell ownership and thin walls. The tests of the routing engine on top of it are in `libsimulator/tests/unit/test_floorfield.rs`.
+- **Tests encode the numerics.** The tests cover the expected first-order error (distance and gradient angle), seeding, warm starts, walls with gaps and seams with holes, speed fields and their invalidation, seam-cell ownership and thin walls. The tests of the routing engine on top of it are in `libsimulator/tests/unit/test_floorfield.rs`.
 - **Doc comments state contracts, not mechanics.** Preconditions, error cases and conventions (row-major, row 0 at the lowest y, a cell belongs to a polygon if its centre is strictly inside) are written down.
 
 <!-- Add or adjust from team experience. -->
