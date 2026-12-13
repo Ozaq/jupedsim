@@ -6,9 +6,7 @@ use pyo3::{
 };
 use simulator::{
     kernel::Vector,
-    operational_models::{
-        OperationalModelState, WarpDriverModel, WarpDriverModelState, WarpDriverParameters,
-    },
+    operational_models::{WarpDriverModel, WarpDriverModelState, WarpDriverParameters},
 };
 
 use crate::{
@@ -133,7 +131,6 @@ state_class! {
     ///         the agent is not detouring.
     ///     detour_side: Side of the lateral detour, ``1`` or ``-1``.
     "WarpDriverModelState" PyWarpDriverModelState(WarpDriverModelState),
-    warp_driver, warp_driver_mut,
     "(*, orientation=(0.0, 0.0), radius=0.15, desired_speed=1.2, stuck_time=0.0, displacement_x=0.0, displacement_y=0.0, detour_time=0.0, detour_side=1)";
     orientation, set_orientation: Vector = orientation;
     radius, set_radius: f64 = radius;

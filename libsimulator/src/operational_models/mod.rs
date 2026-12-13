@@ -9,10 +9,10 @@ mod collision_free_speed_model;
 mod collision_free_speed_model_tordeux2016;
 mod custom_model;
 mod generalized_centrifugal_force_model;
+mod model_state;
 mod motivation_collision_free_speed_model;
 mod operational_model;
 mod operational_model_state;
-mod operational_model_type;
 mod social_force_model;
 mod warp_driver;
 
@@ -25,11 +25,15 @@ pub use custom_model::{CustomModelState, CustomState};
 pub use generalized_centrifugal_force_model::{
     GeneralizedCentrifugalForceModel, GeneralizedCentrifugalForceModelState,
 };
+pub use model_state::{AgentState, ModelState};
 pub use motivation_collision_free_speed_model::{
     MotivationCollisionFreeSpeedModel, MotivationCollisionFreeSpeedModelState,
 };
-pub use operational_model::{OperationalModel, validate_constraint};
-pub use operational_model_state::OperationalModelState;
-pub use operational_model_type::OperationalModelType;
+pub use operational_model::{Model, OperationalModel, validate_constraint};
+pub use operational_model_state::{OperationalModelState, OperationalModelType};
 pub use social_force_model::{SocialForceModel, SocialForceModelState};
 pub use warp_driver::{WarpDriverModel, WarpDriverModelState, WarpDriverParameters};
+
+// For the models only.
+use model_state::model_state;
+use operational_model::{validate_limited_overlap, validate_no_contact};

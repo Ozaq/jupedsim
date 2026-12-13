@@ -4,13 +4,9 @@ use super::CollisionFreeSpeedModelState as State;
 use crate::{
     agent_view::{AgentStep, AgentView, NeighborView, WallView},
     error::Result,
-    generic_agent::GenericAgent,
     kernel::Vector,
     mathematics::{max, min},
-    operational_models::{
-        OperationalModel, OperationalModelState, OperationalModelType,
-        operational_model::validate_no_contact, validate_constraint,
-    },
+    operational_models::{Model, validate_constraint, validate_no_contact},
 };
 
 /// How far ahead to look for a wall. The repulsion decays with `range_geometry_repulsion`, a few
@@ -46,33 +42,31 @@ impl CollisionFreeSpeedModel {
     /// How far the agent could walk along `direction` until it touches `neighbor`.
     fn get_spacing(
         current_state: &State,
-        neighbor: &NeighborView<'_>,
+        neighbor: &NeighborView<'_, State>,
         direction: Vector,
-    ) -> Result<f64> {
-        let other = neighbor.state.collision_free_speed()?;
+    ) -> f64 {
         let distp12 = neighbor.relative_position;
         let in_front = direction.scalar_product(distp12) >= 0.0;
         if !in_front {
-            return Ok(f64::MAX);
+            return f64::MAX;
         }
 
         let left = direction.rotate90_deg();
-        let l = current_state.radius + other.radius;
+        let l = current_state.radius + neighbor.state.radius;
         let in_corridor = left.scalar_product(distp12).abs() <= l;
         if !in_corridor {
-            return Ok(f64::MAX);
+            return f64::MAX;
         }
-        Ok(distp12.norm() - l)
+        distp12.norm() - l
     }
 
     fn neighbor_repulsion(
         current_state: &State,
-        neighbor: &NeighborView<'_>,
+        neighbor: &NeighborView<'_, State>,
         view_direction: Vector,
-    ) -> Result<Vector> {
-        let other = neighbor.state.collision_free_speed()?;
+    ) -> Vector {
         let (distance, direction) = neighbor.relative_position.norm_and_normalized();
-        let l = current_state.radius + other.radius;
+        let l = current_state.radius + neighbor.state.radius;
         // Vision factor as in the GCFM: a neighbor counts with the cosine of its angle to the
         // unit view direction, and not at all when it is behind. Without a view direction every
         // neighbor counts fully.
@@ -83,10 +77,10 @@ impl CollisionFreeSpeedModel {
         };
         let anisotropy = current_state.neighbor_repulsion_anisotropy;
         let weight = 1.0 - anisotropy + anisotropy * vision;
-        Ok(direction
+        direction
             * -(weight
                 * current_state.strength_neighbor_repulsion
-                * ((l - distance) / current_state.range_neighbor_repulsion).exp()))
+                * ((l - distance) / current_state.range_neighbor_repulsion).exp())
     }
 
     fn boundary_repulsion(current_state: &State, boundary: &WallView) -> Vector {
@@ -97,18 +91,15 @@ impl CollisionFreeSpeedModel {
     }
 }
 
-impl OperationalModel for CollisionFreeSpeedModel {
-    fn model_type(&self) -> OperationalModelType {
-        OperationalModelType::CollisionFreeSpeed
-    }
+impl Model for CollisionFreeSpeedModel {
+    type State = State;
 
     fn compute_next_state(
         &self,
-        current: &OperationalModelState,
-        next: &mut OperationalModelState,
-        step: &AgentStep<'_>,
+        current_state: &State,
+        next_state: &mut State,
+        step: &AgentStep<'_, State>,
     ) -> Result<Vector> {
-        let current_state = current.collision_free_speed()?;
         let neighborhood =
             step.other_agents_in_range_if(self.cut_off_radius, |n| step.no_geometry_between(n))?;
 
@@ -118,8 +109,7 @@ impl OperationalModel for CollisionFreeSpeedModel {
         let view_direction = desired_direction.normalized();
         let mut neighbor_repulsion = Vector::ZERO;
         for neighbor in &neighborhood {
-            neighbor_repulsion +=
-                Self::neighbor_repulsion(current_state, neighbor, view_direction)?;
+            neighbor_repulsion += Self::neighbor_repulsion(current_state, neighbor, view_direction);
         }
 
         // The orientation along `v`; where `v` has no direction, the current one.
@@ -145,18 +135,17 @@ impl OperationalModel for CollisionFreeSpeedModel {
         for neighbor in &neighborhood {
             spacing = min(
                 spacing,
-                Self::get_spacing(current_state, neighbor, direction)?,
+                Self::get_spacing(current_state, neighbor, direction),
             );
         }
 
         let optimal_speed = Self::optimal_speed(current_state, spacing, current_state.time_gap);
         let velocity = direction * optimal_speed;
-        next.collision_free_speed_mut()?.orientation = direction;
+        next_state.orientation = direction;
         Ok(velocity * step.dt)
     }
 
-    fn check_model_constraint(&self, agent: &GenericAgent, view: &AgentView<'_>) -> Result<()> {
-        let state = agent.state.collision_free_speed()?;
+    fn check_model_constraint(&self, state: &State, view: &AgentView<'_, State>) -> Result<()> {
         validate_constraint(state.radius, 0.0, 2.0, "radius", true)?;
         validate_constraint(state.v0, 0.0, 10.0, "v0", false)?;
         validate_constraint(state.time_gap, 0.1, 10.0, "timeGap", false)?;
@@ -196,8 +185,6 @@ impl OperationalModel for CollisionFreeSpeedModel {
             "rangeGeometryRepulsion",
             true,
         )?;
-        validate_no_contact(agent, view, state.radius, |other| {
-            Ok(other.collision_free_speed()?.radius)
-        })
+        validate_no_contact(view, state.radius, |other| other.radius)
     }
 }

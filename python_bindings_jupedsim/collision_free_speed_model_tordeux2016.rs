@@ -8,7 +8,6 @@ use simulator::{
     kernel::Vector,
     operational_models::{
         CollisionFreeSpeedModelTordeux2016, CollisionFreeSpeedModelTordeux2016State,
-        OperationalModelState,
     },
 };
 
@@ -110,7 +109,6 @@ state_class! {
     ///     desired_speed: Maximum (free) walking speed of the agent [m/s].
     ///     radius: Radius of the agent [m].
     "CollisionFreeSpeedModelTordeux2016State" PyCollisionFreeSpeedModelTordeux2016State(CollisionFreeSpeedModelTordeux2016State),
-    collision_free_speed_tordeux2016, collision_free_speed_tordeux2016_mut,
     "(*, orientation=(0.0, 0.0), time_gap=1.0, desired_speed=1.2, radius=0.2)";
     orientation, set_orientation: Vector = orientation;
     time_gap, set_time_gap: f64 = time_gap;

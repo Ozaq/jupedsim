@@ -126,7 +126,7 @@ fn state_of(model: &impl OperationalModel, orientation: Vector) -> OperationalMo
 fn stream_of(state: &OperationalModelState) -> AgentRngSlot {
     match state {
         OperationalModelState::WarpDriver(state) => state.rng,
-        OperationalModelState::AnticipationVelocity(state) => state.rng,
+        OperationalModelState::AnticipationVelocityModel(state) => state.rng,
         _ => None,
     }
 }

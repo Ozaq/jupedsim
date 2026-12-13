@@ -29,13 +29,12 @@ use crate::{
     agent_view::{AgentStep, AgentView, NeighborView},
     error::{Error, Result, vec_with_room},
     fmt::FmtDouble,
-    generic_agent::GenericAgent,
     kernel::Vector,
     mathematics::{clamp, max, min},
     operational_models::{
-        OperationalModel, OperationalModelState, OperationalModelType,
+        Model, ModelState,
         agent_rng::{AgentRngSeeder, seeded_stream},
-        operational_model::validate_limited_overlap,
+        validate_limited_overlap,
     },
 };
 
@@ -451,14 +450,12 @@ impl WarpDriverModel {
     fn repulsion(
         current_state: &State,
         desired_dir: Vector,
-        neighbors: &[NeighborView<'_>],
+        neighbors: &[NeighborView<'_, State>],
     ) -> Vector {
         let speed = current_state.v0;
         let mut repulsion = Vector::ZERO;
         for neighbor in neighbors {
-            let Ok(neighbor_state) = neighbor.state.warp_driver() else {
-                continue;
-            };
+            let neighbor_state = &neighbor.state;
             let diff = neighbor.relative_position * -1.0;
             let dist = diff.norm();
             let combined_radius = current_state.radius + neighbor_state.radius;
@@ -477,13 +474,11 @@ impl WarpDriverModel {
         &self,
         current_state: &State,
         effective_orient: Vector,
-        neighbors: &[NeighborView<'_>],
+        neighbors: &[NeighborView<'_, State>],
         samples: &mut [Sample],
     ) {
         for neighbor in neighbors {
-            let Ok(neighbor_state) = neighbor.state.warp_driver() else {
-                continue;
-            };
+            let neighbor_state = &neighbor.state;
 
             // TODO(perf): WarpParams and all neighbor-derived constants (orientation,
             // speed, Minkowski radius, rotation matrix cos_ab/sin_ab used in the
@@ -583,7 +578,7 @@ impl WarpDriverModel {
         current_state: &State,
         next_state: &mut State,
         desired_dir: Vector,
-        step: &AgentStep<'_>,
+        step: &AgentStep<'_, State>,
     ) -> Result<Vector> {
         let v0 = current_state.v0;
         let direction_towards = |side: i32| {
@@ -662,7 +657,7 @@ impl WarpDriverModel {
             displacement = Vector::ZERO;
         } else if stuck_time >= STUCK_THRESHOLD {
             // Stuck: no net progress for STUCK_THRESHOLD seconds — enter detour
-            let rng = seeded_stream(&mut next_state.rng, OperationalModelType::WarpDriver)?;
+            let rng = seeded_stream(&mut next_state.rng, State::MODEL_TYPE)?;
             detour_side = rng.uniform_int(0, 1) * 2 - 1; // -1 or +1
             detour_time = DETOUR_DURATION;
             stuck_time = 0.0;
@@ -693,20 +688,16 @@ impl WarpDriverModel {
     }
 }
 
-impl OperationalModel for WarpDriverModel {
-    fn model_type(&self) -> OperationalModelType {
-        OperationalModelType::WarpDriver
-    }
+impl Model for WarpDriverModel {
+    type State = State;
 
     fn compute_next_state(
         &self,
-        current: &OperationalModelState,
-        next: &mut OperationalModelState,
-        step: &AgentStep<'_>,
+        current_state: &State,
+        next_state: &mut State,
+        step: &AgentStep<'_, State>,
     ) -> Result<Vector> {
-        let current_state = current.warp_driver()?;
-        let next_state = next.warp_driver_mut()?;
-        let rng = seeded_stream(&mut next_state.rng, self.model_type())?;
+        let rng = seeded_stream(&mut next_state.rng, State::MODEL_TYPE)?;
         let speed = current_state.v0;
 
         // State orientation (unit vector). If zero, default to +x.
@@ -737,8 +728,10 @@ impl OperationalModel for WarpDriverModel {
             self.parameters.time_horizon / f64::from(max(num_samples.wrapping_sub(1), 1));
 
         // === Step 2: Perceive - build collision probability field ===
-        let neighbors =
-            step.other_agents_in_range_if(self.cut_off_radius, |n| step.no_geometry_between(n))?;
+        // Neighbors with the state of another model are ignored. The other models refuse them.
+        let neighbors = step.other_agents_in_range_if(self.cut_off_radius, |n| {
+            Ok(step.no_geometry_between(n)? && n.state.model_type() == State::MODEL_TYPE)
+        })?;
         let repulsion = Self::repulsion(current_state, desired_dir, &neighbors);
 
         if num_samples < 0 {
@@ -809,13 +802,8 @@ impl OperationalModel for WarpDriverModel {
         }
     }
 
-    fn check_model_constraint(&self, agent: &GenericAgent, view: &AgentView<'_>) -> Result<()> {
-        let id = agent.id;
-        let Ok(state) = agent.state.warp_driver() else {
-            return Err(Error::InvalidType(format!(
-                "WarpDriverModel constraint check: agent {id} does not have WarpDriverModel data"
-            )));
-        };
+    fn check_model_constraint(&self, state: &State, view: &AgentView<'_, State>) -> Result<()> {
+        let id = view.agent().id;
         let invalid = |what: &str| {
             Err(Error::InvalidValue(format!(
                 "WarpDriverModel constraint check: agent {id} has invalid {what}"
@@ -850,11 +838,11 @@ impl OperationalModel for WarpDriverModel {
                 return invalid(&format!("{name} {}, must be >= 0", FmtDouble(value)));
             }
         }
-        validate_limited_overlap(agent, view, state.radius)
+        validate_limited_overlap(view, state.radius)
     }
 
-    fn seed_agent_state(&mut self, state: &mut OperationalModelState) -> Result<()> {
-        state.warp_driver_mut()?.rng = Some(self.rng_seeder.next_stream());
+    fn seed_agent_state(&mut self, state: &mut State) -> Result<()> {
+        state.rng = Some(self.rng_seeder.next_stream());
         Ok(())
     }
 }

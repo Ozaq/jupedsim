@@ -21,6 +21,7 @@ mod test_kernel;
 mod test_line_segment;
 mod test_location;
 mod test_logger;
+mod test_neighbor_states;
 mod test_neighborhood_search;
 mod test_operational_decision_system;
 mod test_operational_model;

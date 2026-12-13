@@ -1,95 +1,107 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+//! The operational models the simulator knows, and the state of an agent of any of them.
 
 use std::fmt::{self, Display, Formatter};
 
 use crate::{
     error::{Error, Result},
     operational_models::{
-        AnticipationVelocityModelState, CollisionFreeSpeedModelState,
+        AgentState, AnticipationVelocityModelState, CollisionFreeSpeedModelState,
         CollisionFreeSpeedModelTordeux2016State, CustomModelState,
-        GeneralizedCentrifugalForceModelState, MotivationCollisionFreeSpeedModelState,
-        OperationalModelType, SocialForceModelState, WarpDriverModelState,
+        GeneralizedCentrifugalForceModelState, ModelState, MotivationCollisionFreeSpeedModelState,
+        SocialForceModelState, WarpDriverModelState,
     },
 };
 
-/// Defines the enum with one variant per model, and what exists once per variant: the accessors,
-/// the conversion from the state, its type and how it is displayed.
-macro_rules! operational_model_state {
-    ($($variant:ident($state:ty), $model_type:ident, $get:ident, $get_mut:ident;)*) => {
-        /// What an operational model knows about an agent.
+/// Defines both enums, which have one variant per model, and what there is once per model.
+macro_rules! operational_models {
+    ($(
+        $model:ident($state:ty), printed as $name:literal;
+    )*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum OperationalModelType {
+            $($model,)*
+        }
+
+        impl Display for OperationalModelType {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                f.write_str(match self {
+                    $(Self::$model => $name,)*
+                })
+            }
+        }
+
+        /// What an operational model knows about an agent: the state of one of the models.
         #[derive(Clone, Debug)]
         pub enum OperationalModelState {
-            $($variant($state),)*
+            $($model($state),)*
         }
 
         impl OperationalModelState {
             /// The type of the model this state belongs to.
             pub fn model_type(&self) -> OperationalModelType {
                 match self {
-                    $(Self::$variant(_) => OperationalModelType::$model_type,)*
+                    $(Self::$model(_) => OperationalModelType::$model,)*
                 }
             }
+        }
 
-            $(
-                /// Fails with [`Error::WrongStateType`] if this is the state of another model.
-                pub fn $get(&self) -> Result<&$state> {
-                    match self {
-                        Self::$variant(state) => Ok(state),
-                        _ => Err(Error::WrongStateType),
-                    }
+        impl Display for OperationalModelState {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                match self {
+                    $(Self::$model(state) => Display::fmt(state, f),)*
                 }
-
-                /// Fails with [`Error::WrongStateType`] if this is the state of another model.
-                pub fn $get_mut(&mut self) -> Result<&mut $state> {
-                    match self {
-                        Self::$variant(state) => Ok(state),
-                        _ => Err(Error::WrongStateType),
-                    }
-                }
-            )*
+            }
         }
 
         $(
             impl From<$state> for OperationalModelState {
                 fn from(state: $state) -> Self {
-                    Self::$variant(state)
+                    Self::$model(state)
+                }
+            }
+
+            impl AgentState for $state {
+                fn of(state: &OperationalModelState) -> Result<&Self> {
+                    match state {
+                        OperationalModelState::$model(state) => Ok(state),
+                        _ => Err(Error::WrongStateType),
+                    }
+                }
+            }
+
+            impl ModelState for $state {
+                const MODEL_TYPE: OperationalModelType = OperationalModelType::$model;
+
+                fn of_mut(state: &mut OperationalModelState) -> Result<&mut Self> {
+                    match state {
+                        OperationalModelState::$model(state) => Ok(state),
+                        _ => Err(Error::WrongStateType),
+                    }
                 }
             }
         )*
-
-        impl Display for OperationalModelState {
-            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-                match self {
-                    $(Self::$variant(state) => Display::fmt(state, f),)*
-                }
-            }
-        }
     };
 }
 
-operational_model_state! {
+// Every model with the state of its agents and the name it has in messages.
+operational_models! {
     GeneralizedCentrifugalForce(GeneralizedCentrifugalForceModelState),
-        GeneralizedCentrifugalForce,
-        generalized_centrifugal_force, generalized_centrifugal_force_mut;
+        printed as "GeneralizedCentrifugalForceModel";
     CollisionFreeSpeedTordeux2016(CollisionFreeSpeedModelTordeux2016State),
-        CollisionFreeSpeedTordeux2016,
-        collision_free_speed_tordeux2016, collision_free_speed_tordeux2016_mut;
-    CollisionFreeSpeed(CollisionFreeSpeedModelState),
-        CollisionFreeSpeed,
-        collision_free_speed, collision_free_speed_mut;
+        printed as "CollisionFreeSpeedModelTordeux2016";
+    CollisionFreeSpeed(CollisionFreeSpeedModelState), printed as "CollisionFreeSpeedModel";
     MotivationCollisionFreeSpeed(MotivationCollisionFreeSpeedModelState),
-        MotivationCollisionFreeSpeed,
-        motivation_collision_free_speed, motivation_collision_free_speed_mut;
-    AnticipationVelocity(AnticipationVelocityModelState),
-        AnticipationVelocityModel,
-        anticipation_velocity, anticipation_velocity_mut;
-    SocialForce(SocialForceModelState),
-        SocialForce,
-        social_force, social_force_mut;
-    WarpDriver(WarpDriverModelState),
-        WarpDriver,
-        warp_driver, warp_driver_mut;
-    Custom(CustomModelState),
-        CustomModel,
-        custom, custom_mut;
+        printed as "MotivationCollisionFreeSpeedModel";
+    AnticipationVelocityModel(AnticipationVelocityModelState), printed as "AnticipationVelocityModel";
+    SocialForce(SocialForceModelState), printed as "SocialForceModel";
+    WarpDriver(WarpDriverModelState), printed as "WarpDriverModel";
+    CustomModel(CustomModelState), printed as "CustomModel";
+}
+
+/// For code that takes the states as they are.
+impl AgentState for OperationalModelState {
+    fn of(state: &OperationalModelState) -> Result<&Self> {
+        Ok(state)
+    }
 }

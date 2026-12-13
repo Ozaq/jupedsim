@@ -15,7 +15,9 @@ use simulator::{
     generic_agent::AgentId,
     kernel::{Point, Vector},
     logger::{self, Level},
-    operational_models::{OperationalModelState, SocialForceModel, SocialForceModelState},
+    operational_models::{
+        ModelState, OperationalModelState, SocialForceModel, SocialForceModelState,
+    },
     polygon::Polygon,
     route::RouteId,
     simulation::Simulation,
@@ -507,7 +509,9 @@ fn an_error_of_the_log_callback_fails_the_step() {
     // Too small to divide by, which is worth a warning.
     let change_reaction_time = |reaction_time| {
         let mut agent = room.sim.agent_mut(id).unwrap();
-        agent.state.social_force_mut().unwrap().reaction_time = reaction_time;
+        SocialForceModelState::of_mut(&mut agent.state)
+            .unwrap()
+            .reaction_time = reaction_time;
     };
     change_reaction_time(1e-40);
     let _lock = test_logger::exclusive();

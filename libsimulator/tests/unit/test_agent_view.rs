@@ -9,7 +9,8 @@ use simulator::{
     line_segment::LineSegment,
     neighborhood_search::NeighborhoodSearch,
     operational_models::{
-        CollisionFreeSpeedModelTordeux2016State, OperationalModelState, SocialForceModelState,
+        AgentState, CollisionFreeSpeedModelTordeux2016State, OperationalModelState,
+        SocialForceModelState,
     },
 };
 
@@ -195,7 +196,7 @@ fn neighbors_are_seen_through_the_mapper() {
     struct ToSocialForce;
     impl NeighborStateMapper for ToSocialForce {
         fn map_to_current_state(&self, s: &OperationalModelState) -> Result<OperationalModelState> {
-            let radius = s.collision_free_speed_tordeux2016()?.radius + 1.0;
+            let radius = CollisionFreeSpeedModelTordeux2016State::of(s)?.radius + 1.0;
             Ok(SocialForceModelState {
                 radius,
                 ..Default::default()
@@ -211,7 +212,10 @@ fn neighbors_are_seen_through_the_mapper() {
     let view = view.with_neighbor_state_mapping(&ToSocialForce);
     assert!(view.has_neighbor_mapping());
     let result = view.other_agents_in_range(5.0).unwrap();
-    assert_eq!(result[0].state.social_force().unwrap().radius, 1.2);
+    assert_eq!(
+        SocialForceModelState::of(&result[0].state).unwrap().radius,
+        1.2
+    );
 }
 
 #[test]

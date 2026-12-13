@@ -8,7 +8,8 @@ use simulator::{
     geometry::Geometry,
     kernel::{Point, Vector},
     operational_models::{
-        AnticipationVelocityModel, AnticipationVelocityModelState, agent_rng::AgentRngSeeder,
+        AgentState, AnticipationVelocityModel, AnticipationVelocityModelState,
+        agent_rng::AgentRngSeeder,
     },
     polygon::Polygon,
     route::{RouteId, RouteTransitionDescription, TransitionDescription},
@@ -757,7 +758,10 @@ impl SeededRoom {
             sequence.next_stream();
         }
         let agent = self.room.sim.agent(id).unwrap();
-        agent.state.anticipation_velocity().unwrap().rng == Some(sequence.next_stream())
+        AnticipationVelocityModelState::of(&agent.state)
+            .unwrap()
+            .rng
+            == Some(sequence.next_stream())
     }
 }
 
