@@ -4,7 +4,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 use simulator::{
     error::Error,
     geometric_functions::intersects,
-    geometry::ClearanceField,
+    geometry::{ClearanceField, RegionId},
     kernel::{Point, distance},
     line_segment::LineSegment,
 };
@@ -57,7 +57,7 @@ fn never_exceeds_the_true_distance_and_stays_close() {
     for _ in 0..10000 {
         let p = Point::new(random.uniform(0.0, 10.0), random.uniform(0.0, 10.0));
         let truth = true_clearance(&walls, p);
-        let bound = field.clearance(0, p).unwrap();
+        let bound = field.clearance(RegionId(0), p).unwrap();
         assert!(bound <= truth, "at {p}");
         assert!(bound >= truth.min(CAP) - slack, "at {p}");
     }
@@ -67,7 +67,7 @@ fn never_exceeds_the_true_distance_and_stays_close() {
 fn is_capped_far_from_all_segments() {
     let square = square_walls((0., 0.), (100., 100.)).to_vec();
     let field = ClearanceField::new(&[square], 0.5, 2.0).unwrap();
-    let clearance = |x, y| field.clearance(0, Point::new(x, y)).unwrap();
+    let clearance = |x, y| field.clearance(RegionId(0), Point::new(x, y)).unwrap();
     assert_eq!(clearance(50., 50.), 2.0);
     assert_eq!(clearance(50., 0.1), 0.0);
     assert!(clearance(50., 1.5) > 0.5);
@@ -76,7 +76,7 @@ fn is_capped_far_from_all_segments() {
 
 #[test]
 fn rejects_an_unknown_region() {
-    let result = default_field().clearance(1, Point::new(2., 2.));
+    let result = default_field().clearance(RegionId(1), Point::new(2., 2.));
     assert!(matches!(result, Err(Error::Internal(_))));
 }
 
@@ -84,7 +84,7 @@ fn rejects_an_unknown_region() {
 fn rejects_a_point_outside_the_regions_bounding_box() {
     let field = default_field();
     for (x, y) in [(-1., 5.), (5., 11.), (f64::NAN, 2.)] {
-        let result = field.clearance(0, Point::new(x, y));
+        let result = field.clearance(RegionId(0), Point::new(x, y));
         assert!(matches!(result, Err(Error::Internal(_))), "({x}, {y})");
     }
 }
@@ -94,7 +94,10 @@ fn covers_the_whole_bounding_box() {
     // The far edges map into the last row and column, not past them.
     let field = default_field();
     for (x, y) in [(0., 0.), (10., 0.), (0., 10.), (10., 10.)] {
-        assert!(field.clearance(0, Point::new(x, y)).is_ok(), "({x}, {y})");
+        assert!(
+            field.clearance(RegionId(0), Point::new(x, y)).is_ok(),
+            "({x}, {y})"
+        );
     }
 }
 

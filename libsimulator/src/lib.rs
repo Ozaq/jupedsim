@@ -5,7 +5,6 @@ pub mod aabb;
 pub mod agent_generations;
 pub mod agent_removal_system;
 pub mod agent_view;
-pub mod destination;
 pub mod ellipse;
 pub mod environment_query;
 pub mod error;

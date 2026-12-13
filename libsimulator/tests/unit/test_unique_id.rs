@@ -88,13 +88,7 @@ fn can_be_hashed() {
 #[test]
 fn invalid_value_is_not_first_id() {
     unique_id! { struct Id; }
-    assert_ne!(Id::INVALID, Id::unique());
-}
-
-#[test]
-fn invalid_value_compares_to_itself() {
-    unique_id! { struct Id; }
-    assert_eq!(Id::INVALID, Id::from(0));
+    assert_ne!(Id::from(0), Id::unique());
 }
 
 /// Not in the C++ suite.

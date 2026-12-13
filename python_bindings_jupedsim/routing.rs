@@ -373,7 +373,7 @@ impl PyLocation {
     /// Id of the region this location lies in.
     #[getter]
     fn region_id(&self) -> usize {
-        self.location.region()
+        self.location.region().0
     }
 
     /// Region this location lies in.

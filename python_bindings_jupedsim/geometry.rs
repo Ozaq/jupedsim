@@ -7,7 +7,7 @@ use pyo3::{
     types::{PyBool, PyInt, PyString},
 };
 use simulator::{
-    geometry::Geometry,
+    geometry::{Geometry, RegionId},
     kernel::Point3,
     polygon::{PolyWithHoles, as_wkt},
 };
@@ -59,11 +59,10 @@ impl PyGeometry {
     ///     KeyError: If no region has this id or name.
     ///     TypeError: If ``key`` is neither an int nor a str.
     fn region(&self, key: &Bound<'_, PyAny>) -> PyResult<PyRegion> {
-        let count = self.0.region_count();
         if key.is_instance_of::<PyInt>() && !key.is_instance_of::<PyBool>() {
             // What does not fit into an usize is no id either.
             return match key.extract::<usize>() {
-                Ok(id) if id < count => Ok(PyRegion::of(&self.0, id)),
+                Ok(id) if id < self.0.region_count() => Ok(PyRegion::of(&self.0, RegionId(id))),
                 _ => Err(not_found(format!("no region with id {}", key.str()?))),
             };
         }
@@ -75,7 +74,8 @@ impl PyGeometry {
         };
         // The empty name is the name of no region: those without one have it.
         let name = name.to_string_lossy();
-        (0..count)
+        self.0
+            .region_ids()
             .find(|id| !name.is_empty() && self.0.region_name(*id) == name)
             .map(|id| PyRegion::of(&self.0, id))
             .ok_or_else(|| not_found(format!("no region named '{name}'")))
@@ -83,7 +83,8 @@ impl PyGeometry {
 
     /// All regions, in ascending order of their ids.
     fn regions(&self) -> Vec<PyRegion> {
-        (0..self.0.region_count())
+        self.0
+            .region_ids()
             .map(|id| PyRegion::of(&self.0, id))
             .collect()
     }
@@ -93,7 +94,7 @@ impl PyGeometry {
     }
 
     fn region_id_per_face(&self) -> Vec<usize> {
-        self.0.region_split().region.clone()
+        self.0.region_split().region.iter().map(|id| id.0).collect()
     }
 
     fn vertices(&self) -> Vec<(f64, f64, f64)> {

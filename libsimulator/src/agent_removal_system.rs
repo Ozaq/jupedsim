@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use crate::{
     error::Result,
     generic_agent::{AgentId, GenericAgent},
-    stage::StageId,
     stage_manager::StageManager,
 };
 
@@ -19,8 +18,8 @@ pub fn run(
     agent_ids_by_name: &mut HashMap<String, AgentId>,
 ) -> Result<()> {
     for agent in agents.iter().filter(|agent| agent.leaving) {
-        if agent.stage_id != StageId::INVALID {
-            stage_manager.handle_remove_agent(agent.stage_id)?;
+        if let Some(stage_id) = agent.stage_id() {
+            stage_manager.handle_remove_agent(stage_id)?;
         }
         if !agent.name.is_empty() {
             // The name is still the one the agent was added with, see `GenericAgent::name`.

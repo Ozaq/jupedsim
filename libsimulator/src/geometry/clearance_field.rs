@@ -2,6 +2,7 @@
 
 use crate::{
     error::{Error, Result, vec_with_room},
+    geometry::RegionId,
     kernel::Point,
     line_segment::LineSegment,
     mathematics::{clamp, max, min},
@@ -61,8 +62,8 @@ impl ClearanceField {
     /// Lower bound on the distance from `p` to the nearest segment of region `region`.
     /// Fails with `Error::Internal` for an unknown `region`, and for a `p` outside the region's
     /// bounding box (NaN included).
-    pub fn clearance(&self, region: usize, p: Point) -> Result<f64> {
-        let Some(raster) = self.rasters.get(region) else {
+    pub fn clearance(&self, region: RegionId, p: Point) -> Result<f64> {
+        let Some(raster) = self.rasters.get(region.0) else {
             return Err(Error::Internal(format!(
                 "ClearanceField: region id {region} out of range"
             )));

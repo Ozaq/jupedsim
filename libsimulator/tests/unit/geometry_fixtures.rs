@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use simulator::{
-    geometry::{Geometry, GeometryBuilder},
+    geometry::{Geometry, GeometryBuilder, RegionId},
     kernel::Point,
     line_segment::LineSegment,
     polygon::{PolyWithHoles, Ring},
@@ -45,7 +45,7 @@ fn rectangle_region(lower_left: Xy, upper_right: Xy) -> PolyWithHoles {
 /// A single region and its geometry.
 pub struct SingleRoom {
     pub geometry: Arc<Geometry>,
-    pub room_id: usize,
+    pub room_id: RegionId,
 }
 
 /// Flat polygon at z = 0.
@@ -83,10 +83,10 @@ pub fn rectangle_with_hole(
 /// constructed.
 pub struct TwoConnectedRegions {
     pub geometry: Arc<Geometry>,
-    pub room_1: usize,
-    pub room_2: usize,
+    pub room_1: RegionId,
+    pub room_2: RegionId,
     /// Connecting the two rooms.
-    pub connector: usize,
+    pub connector: RegionId,
 }
 
 /// Two flat regions, each given with its height and the edge the connector starts at.
@@ -163,9 +163,9 @@ pub fn stacked_floors_with_ramp(upper_height: f64) -> TwoConnectedRegions {
 /// By convention room_1 is the lower region and room_2 is the upper region.
 pub struct TwoConnectedRegionsWithLanding {
     pub geometry: Arc<Geometry>,
-    pub room_1: usize,
-    pub room_2: usize,
-    pub landing: usize,
+    pub room_1: RegionId,
+    pub room_2: RegionId,
+    pub landing: RegionId,
 }
 
 /// Ground floor (room_1) and upper floor (room_2) over the same 20 x 20 footprint, joined through a

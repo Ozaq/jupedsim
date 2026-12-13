@@ -3,7 +3,8 @@
 use std::fmt::{self, Display, Formatter};
 
 use crate::{
-    destination::Destination, error::Result, floorfield_routing_engine::FloorfieldRoutingEngine,
+    error::Result,
+    floorfield_routing_engine::{DestinationId, FloorfieldRoutingEngine},
     generic_agent::GenericAgent,
 };
 
@@ -27,12 +28,12 @@ pub struct Stage {
     pub name: String,
     pub kind: StageKind,
     /// The area this stage routes to.
-    pub destination: Destination,
+    pub destination: DestinationId,
     targeting: usize,
 }
 
 impl Stage {
-    pub fn new(kind: StageKind, destination: Destination, name: String) -> Self {
+    pub fn new(kind: StageKind, destination: DestinationId, name: String) -> Self {
         Self {
             id: StageId::unique(),
             name,
@@ -51,7 +52,7 @@ impl Stage {
         engine: &mut FloorfieldRoutingEngine,
         agent: &GenericAgent,
     ) -> Result<bool> {
-        self.destination.contains(engine, &agent.location)
+        engine.contains(&agent.location, self.destination)
     }
 
     /// How many agents are on their way to this stage, or in it.

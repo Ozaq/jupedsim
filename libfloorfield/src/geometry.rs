@@ -18,7 +18,7 @@
 //!   walking that is not enough: see `speed_field_on_grid`.
 //! * Rings come checked (`region_graph`): at least 3 finite points each.
 
-use crate::{Region, Ring};
+use crate::{Region, Ring, RingEdge};
 use geo::line_intersection::{LineIntersection, line_intersection};
 use geo::{
     BoundingRect, Contains, Coord, CoordsIter, Intersects, Line, LineString, LinesIter, Point,
@@ -110,9 +110,8 @@ pub const MIN_SPEED: f32 = 1e-2;
 /// Rasterise a region onto an existing grid: 0.0 outside, between
 /// [`MIN_SPEED`] and 1 inside, slowed within `wall_influence_radius` of a wall.
 ///
-/// `portals` lists edges, as (ring, edge index), that are passages rather than
-/// walls: they still bound the polygon - cells beyond them stay 0 - but do not
-/// slow anyone down. Ring 0 is the outer boundary, ring k is hole k - 1.
+/// `portals` lists edges that are passages rather than walls: they still bound
+/// the polygon - cells beyond them stay 0 - but do not slow anyone down.
 ///
 /// A cell is inside a region if its centre lies strictly inside the polygon.
 /// In addition, if a cell centre lies exactly on a seam, one region has to
@@ -127,7 +126,7 @@ pub const MIN_SPEED: f32 = 1e-2;
 /// cells wide is sure to stay open.
 pub fn speed_field_on_grid(
     region: &Region,
-    portals: &HashSet<(u32, u32)>,
+    portals: &HashSet<RingEdge>,
     claimed: &[([f64; 2], [f64; 2])],
     grid: &GridParams,
     wall_influence_radius: f64,
@@ -348,20 +347,15 @@ pub fn bounding_box(ring: &Ring) -> ([f64; 2], [f64; 2]) {
     (min, max)
 }
 
-/// The edges of all rings of `region` that are walls, i.e. not portals. Edge
-/// i of a ring runs from point i to point i + 1; the last one closes the ring.
-fn wall_segments(region: &Region, portals: &HashSet<(u32, u32)>) -> Vec<BoundarySeg> {
+/// The edges of all rings of `region` that are walls, i.e. not portals.
+fn wall_segments(region: &Region, portals: &HashSet<RingEdge>) -> Vec<BoundarySeg> {
     let mut segs = Vec::new();
-    for (k, ring) in std::iter::once(&region.outer)
-        .chain(&region.holes)
-        .enumerate()
-    {
-        let pts = &ring.points;
-        for i in 0..pts.len() {
-            if portals.contains(&(k as u32, i as u32)) {
+    for (ring, Ring { points }) in region.rings().enumerate() {
+        for index in 0..points.len() {
+            if portals.contains(&RingEdge { ring, index }) {
                 continue;
             }
-            let (p0, p1) = (pts[i], pts[(i + 1) % pts.len()]);
+            let (p0, p1) = (points[index], points[(index + 1) % points.len()]);
             segs.push(BoundarySeg {
                 p0: [p0.x, p0.y],
                 p1: [p1.x, p1.y],
@@ -422,7 +416,7 @@ mod tests {
         region(rect(0.0, 0.0, size, size))
     }
 
-    fn no_portals() -> HashSet<(u32, u32)> {
+    fn no_portals() -> HashSet<RingEdge> {
         HashSet::new()
     }
 
@@ -544,7 +538,7 @@ mod tests {
 
         // A portal in the same place takes nothing away.
         let room = region(rect(0.0, 0.0, 9.8, 10.0));
-        let portal = speed_field_on_grid(&room, &HashSet::from([(0, 1)]), &[], &grid, 0.5);
+        let portal = speed_field_on_grid(&room, &HashSet::from([edge(0, 1)]), &[], &grid, 0.5);
         assert!((0..10).all(|r| portal[r * 10 + 9] > 0.0));
 
         // A slanted wall cuts cells it only clips the corner of, not those it
@@ -617,7 +611,7 @@ mod tests {
             cell_size: 1.0,
         };
         let walls = speed_field_on_grid(&room, &no_portals(), &[], &grid, 2.0);
-        let portal = speed_field_on_grid(&room, &HashSet::from([(0, 1)]), &[], &grid, 2.0);
+        let portal = speed_field_on_grid(&room, &HashSet::from([edge(0, 1)]), &[], &grid, 2.0);
 
         let at = |f: &[f32], r: usize, c: usize| f[r * 5 + c];
         // Next to that edge (column 3, middle rows) agents are faster when it is a portal...
@@ -636,7 +630,8 @@ mod tests {
         room.holes
             .push(ring(&[4.0, 4.0, 4.0, 6.0, 6.0, 6.0, 6.0, 4.0]));
         let walls = speed_field_on_grid(&room, &no_portals(), &[], &unit_grid(), 1.5);
-        let portal = speed_field_on_grid(&room, &HashSet::from([(1, 0)]), &[], &unit_grid(), 1.5);
+        let portal =
+            speed_field_on_grid(&room, &HashSet::from([edge(1, 0)]), &[], &unit_grid(), 1.5);
 
         // Cell (row 4, col 3), centre (3.5, 4.5), lies 0.5 from that edge.
         let at = |f: &[f32]| f[4 * 10 + 3];

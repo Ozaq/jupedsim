@@ -3,20 +3,28 @@
 use std::fmt::{self, Display, Formatter};
 
 use crate::{
-    destination::Destination, geometry::Location, kernel::distance_squared,
-    line_segment::LineSegment,
+    floorfield_routing_engine::DestinationId, geometry::Location, kernel::distance_squared,
+    line_segment::LineSegment, route::RouteId, stage::StageId,
 };
 
+/// Where an agent goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RoutingTarget {
-    Destination(Destination),
+    /// A stage of the route the agent follows.
+    Stage {
+        route_id: RouteId,
+        stage_id: StageId,
+        /// The area of the stage.
+        destination: DestinationId,
+    },
+    /// A location the agent is steered to, on no route.
     Location(Location),
 }
 
 impl Display for RoutingTarget {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Destination(destination) => Display::fmt(destination, f),
+            Self::Stage { destination, .. } => write!(f, "destination {destination}"),
             Self::Location(location) => Display::fmt(location, f),
         }
     }

@@ -17,7 +17,7 @@ use crate::{
     error::{Error, Result},
     floorfield_routing_engine::{FloorfieldOptions, GridInfo, SpeedGrid, TravelTimeGrid},
     generic_agent::{AgentId, GenericAgent},
-    geometry::{AreaPiece, Geometry, Location},
+    geometry::{AreaPiece, Geometry, Location, RegionId},
     id_and_name::id_and_name,
     kernel::Point,
     neighborhood_search::NeighborhoodSearch,
@@ -32,7 +32,8 @@ use crate::{
     stage::{Stage, StageId},
     stage_description::{StageArea, StageDescription},
     stage_manager::StageManager,
-    strategical_desicion_system, tactical_decision_system,
+    strategical_desicion_system::{self, follow},
+    tactical_decision_system,
     timing::Timer,
     tracing,
 };
@@ -199,39 +200,19 @@ impl Parts<'_> {
             None => route.first_stage(&self.stage_manager),
         }
     }
-
-    /// The agent `id`. Fails if it leaves the simulation.
-    fn reroutable(&mut self, id: AgentId) -> Result<&mut GenericAgent> {
-        let agent = self.agents.find_mut(id).ok_or_else(|| unknown_agent(id))?;
-        if agent.leaving {
-            return Err(Error::Simulation(format!(
-                "Agent {} leaves the simulation at the beginning of the next iteration; it cannot \
-                 be rerouted.",
-                id_and_name(id, &agent.name)
-            )));
-        }
-        Ok(agent)
-    }
 }
 
-/// Lets `agent` follow `route_id` from `stage_id` on.
-fn follow(
-    agent: &mut GenericAgent,
-    route_id: RouteId,
-    stage_id: StageId,
-    stage_manager: &mut StageManager,
-) -> Result<()> {
-    let destination = stage_manager.stage(stage_id)?.destination;
-    if agent.stage_id == StageId::INVALID {
-        stage_manager.handle_new_agent(stage_id)?;
-    } else {
-        stage_manager.migrate_agent(agent.stage_id, stage_id)?;
+/// The agent `id`. Fails if it leaves the simulation.
+fn reroutable(agents: &mut AgentGenerations, id: AgentId) -> Result<&mut GenericAgent> {
+    let agent = agents.find_mut(id).ok_or_else(|| unknown_agent(id))?;
+    if agent.leaving {
+        return Err(Error::Simulation(format!(
+            "Agent {} leaves the simulation at the beginning of the next iteration; it cannot be \
+             rerouted.",
+            id_and_name(id, &agent.name)
+        )));
     }
-    agent.route_id = route_id;
-    agent.stage_id = stage_id;
-    agent.current_target = RoutingTarget::Destination(destination);
-    agent.target_reached = false;
-    Ok(())
+    Ok(agent)
 }
 
 /// Fails unless the stage exists and is part of `route`.
@@ -358,8 +339,8 @@ impl Simulation {
     }
 
     /// Fails if the geometry has no region `region_id`.
-    fn check_region(&self, region_id: usize) -> Result<()> {
-        if region_id >= self.geometry.region_count() {
+    fn check_region(&self, region_id: RegionId) -> Result<()> {
+        if region_id.0 >= self.geometry.region_count() {
             return Err(Error::NotFound(format!("Unknown region ID {region_id}")));
         }
         Ok(())
@@ -670,13 +651,11 @@ impl Simulation {
     ) -> Result<()> {
         let _guard = self.enter("reroute")?;
         let mut parts = self.parts("reroute")?;
-        parts.reroutable(agent_id)?;
+        // Checked first: choosing a stage takes a turn in the route's first transition.
+        reroutable(&mut parts.agents, agent_id)?;
         let stage_id = parts.first_stage(route_id, first_stage)?;
         let parts = &mut parts;
-        let agent = parts
-            .agents
-            .find_mut(agent_id)
-            .ok_or_else(|| unknown_agent(agent_id))?;
+        let agent = reroutable(&mut parts.agents, agent_id)?;
         follow(agent, route_id, stage_id, &mut parts.stage_manager)
     }
 
@@ -684,18 +663,14 @@ impl Simulation {
     pub fn reroute_to_stage(&self, agent_id: AgentId, first_stage: StageId) -> Result<()> {
         let _guard = self.enter("reroute")?;
         let mut parts = self.parts("reroute")?;
-        let route_id = parts.reroutable(agent_id)?.route_id;
-        if route_id == RouteId::INVALID {
+        let Some(route_id) = reroutable(&mut parts.agents, agent_id)?.route_id() else {
             return Err(Error::InvalidValue(
                 "The agent has no route; pass route=.".to_owned(),
             ));
-        }
+        };
         let stage_id = parts.first_stage(route_id, Some(first_stage))?;
         let parts = &mut parts;
-        let agent = parts
-            .agents
-            .find_mut(agent_id)
-            .ok_or_else(|| unknown_agent(agent_id))?;
+        let agent = reroutable(&mut parts.agents, agent_id)?;
         follow(agent, route_id, stage_id, &mut parts.stage_manager)
     }
 
@@ -705,12 +680,11 @@ impl Simulation {
         self.check_routable(steer_to, "steer_to", "reroute")?;
         let mut parts = self.parts("reroute")?;
         let parts = &mut parts;
-        let agent = parts.reroutable(agent_id)?;
-        let left = std::mem::replace(&mut agent.stage_id, StageId::INVALID);
-        agent.route_id = RouteId::INVALID;
+        let agent = reroutable(&mut parts.agents, agent_id)?;
+        let left = agent.stage_id();
         agent.current_target = RoutingTarget::Location(*steer_to);
         agent.target_reached = false;
-        if left != StageId::INVALID {
+        if let Some(left) = left {
             parts.stage_manager.handle_remove_agent(left)?;
         }
         Ok(())
@@ -739,7 +713,11 @@ impl Simulation {
 
     /// Ids of the agents inside `polygon`, clipped to region `region_id` as a stage area is.
     /// Fails if `polygon` does not intersect that region.
-    pub fn agents_in_polygon(&self, polygon: &Polygon, region_id: usize) -> Result<Vec<AgentId>> {
+    pub fn agents_in_polygon(
+        &self,
+        polygon: &Polygon,
+        region_id: RegionId,
+    ) -> Result<Vec<AgentId>> {
         self.check_open("agents_in_polygon")?;
         let _timer = self
             .timer
@@ -832,7 +810,7 @@ impl Simulation {
     }
 
     /// See [`Geometry::get_location`].
-    pub fn get_location(&self, xy: Point, region_id: usize) -> Result<Location> {
+    pub fn get_location(&self, xy: Point, region_id: RegionId) -> Result<Location> {
         self.check_open("get_location")?;
         self.geometry.get_location(xy, region_id)
     }
@@ -931,14 +909,15 @@ impl Simulation {
     }
 
     /// Travel times to the area of stage `stage_id` over the grid of every region, by region id.
-    pub fn travel_times(&self, stage_id: StageId) -> Result<BTreeMap<usize, TravelTimeGrid>> {
+    pub fn travel_times(&self, stage_id: StageId) -> Result<BTreeMap<RegionId, TravelTimeGrid>> {
         let _guard = self.enter("travel_times")?;
         let mut parts = self.parts("travel_times")?;
         let destination = parts.stage_manager.stage(stage_id)?.destination;
-        (0..self.geometry.region_count())
+        self.geometry
+            .region_ids()
             .map(|region_id| {
                 let engine = &mut parts.routing_engine.floorfield;
-                Ok((region_id, destination.travel_times(engine, region_id)?))
+                Ok((region_id, engine.travel_times(region_id, destination)?))
             })
             .collect()
     }
@@ -950,21 +929,23 @@ impl Simulation {
         self.check_routable(from, "location", "travel_time")?;
         let mut parts = self.parts("travel_time")?;
         let destination = parts.stage_manager.stage(stage_id)?.destination;
-        destination.travel_time(&mut parts.routing_engine.floorfield, from)
+        let engine = &mut parts.routing_engine.floorfield;
+        engine.travel_time(from, destination)
     }
 
     /// Speed fields every stage without an override is routed with, by region id.
-    pub fn default_speed_fields(&self) -> Result<BTreeMap<usize, SpeedGrid>> {
+    pub fn default_speed_fields(&self) -> Result<BTreeMap<RegionId, SpeedGrid>> {
         self.check_open("default_speed_fields")?;
         let engine = self.routing_engine("default_speed_fields")?;
-        (0..self.geometry.region_count())
+        self.geometry
+            .region_ids()
             .map(|region_id| Ok((region_id, engine.default_speed(region_id)?)))
             .collect()
     }
 
     /// Placement of the floor field grid of `region_id`, which its travel times and speed fields
     /// lie on. Fails for an unknown region.
-    pub fn grid_info(&self, region_id: usize) -> Result<GridInfo> {
+    pub fn grid_info(&self, region_id: RegionId) -> Result<GridInfo> {
         self.check_open("grid_info")?;
         self.check_region(region_id)?;
         self.routing_engine("grid_info")?.grid_info(region_id)
@@ -972,7 +953,7 @@ impl Simulation {
 
     /// Replaces the default speed field of `region_id`, see
     /// `FloorfieldRoutingEngine::set_default_speed` for what `values` must hold.
-    pub fn set_default_speed_field(&self, region_id: usize, values: &[f64]) -> Result<()> {
+    pub fn set_default_speed_field(&self, region_id: RegionId, values: &[f64]) -> Result<()> {
         let _guard = self.enter("set_default_speed_field")?;
         self.check_region(region_id)?;
         self.parts("set_default_speed_field")?
@@ -985,18 +966,19 @@ impl Simulation {
     pub fn custom_speed_fields(
         &self,
         stage_id: StageId,
-    ) -> Result<BTreeMap<usize, Option<SpeedGrid>>> {
+    ) -> Result<BTreeMap<RegionId, Option<SpeedGrid>>> {
         self.check_open("custom_speed_fields")?;
         let destination = self
             .read(&self.stage_manager, "custom_speed_fields")?
             .stage(stage_id)?
             .destination;
         let engine = &self.routing_engine("custom_speed_fields")?.floorfield;
-        (0..self.geometry.region_count())
+        self.geometry
+            .region_ids()
             .map(|region_id| {
                 // With an override in place, the destination's speed field is that override.
-                let grid = if destination.has_speed_override(engine, region_id)? {
-                    Some(destination.speed(engine, region_id)?)
+                let grid = if engine.has_speed_override(region_id, destination)? {
+                    Some(engine.speed(region_id, destination)?)
                 } else {
                     None
                 };
@@ -1007,15 +989,15 @@ impl Simulation {
 
     /// Whether stage `stage_id` has a speed field of its own in `region_id`, without copying it.
     /// Fails for an unknown region.
-    pub fn has_custom_speed_field(&self, stage_id: StageId, region_id: usize) -> Result<bool> {
+    pub fn has_custom_speed_field(&self, stage_id: StageId, region_id: RegionId) -> Result<bool> {
         self.check_open("has_custom_speed_field")?;
         self.check_region(region_id)?;
         let destination = self
             .read(&self.stage_manager, "has_custom_speed_field")?
             .stage(stage_id)?
             .destination;
-        let engine = self.routing_engine("has_custom_speed_field")?;
-        destination.has_speed_override(&engine.floorfield, region_id)
+        let engine = &self.routing_engine("has_custom_speed_field")?.floorfield;
+        engine.has_speed_override(region_id, destination)
     }
 
     /// Routes agents to the area of stage `stage_id` with `values` in `region_id` instead of the
@@ -1023,24 +1005,26 @@ impl Simulation {
     pub fn set_custom_speed_field(
         &self,
         stage_id: StageId,
-        region_id: usize,
+        region_id: RegionId,
         values: &[f64],
     ) -> Result<()> {
         let _guard = self.enter("set_custom_speed_field")?;
         self.check_region(region_id)?;
         let mut parts = self.parts("set_custom_speed_field")?;
         let destination = parts.stage_manager.stage(stage_id)?.destination;
-        destination.set_speed_override(&mut parts.routing_engine.floorfield, region_id, values)
+        let engine = &mut parts.routing_engine.floorfield;
+        engine.set_speed_override(region_id, destination, values)
     }
 
     /// Routes agents to the area of stage `stage_id` with the default speed field of `region_id`
     /// again.
-    pub fn clear_custom_speed_field(&self, stage_id: StageId, region_id: usize) -> Result<()> {
+    pub fn clear_custom_speed_field(&self, stage_id: StageId, region_id: RegionId) -> Result<()> {
         let _guard = self.enter("clear_custom_speed_field")?;
         self.check_region(region_id)?;
         let mut parts = self.parts("clear_custom_speed_field")?;
         let destination = parts.stage_manager.stage(stage_id)?.destination;
-        destination.clear_speed_override(&mut parts.routing_engine.floorfield, region_id)
+        let engine = &mut parts.routing_engine.floorfield;
+        engine.clear_speed_override(region_id, destination)
     }
 
     /// The geometry this simulation runs on.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 use simulator::{
     error::{Error, Result},
-    geometry::{Geometry, GeometryBuilder},
+    geometry::{Geometry, GeometryBuilder, RegionId},
     kernel::Point,
     polygon::{PolyWithHoles, Ring},
     predicates::{Orientation, orientation},
@@ -27,7 +27,7 @@ fn rectangle(lower_left: Xy, upper_right: Xy) -> PolyWithHoles {
 
 /// The two floors most tests connect: ground, x in [0, 10], z = 0, and upper, x in [14, 20], z = 1;
 /// y in [0, 10].
-fn two_floors() -> (GeometryBuilder, usize, usize) {
+fn two_floors() -> (GeometryBuilder, RegionId, RegionId) {
     let mut builder = GeometryBuilder::new();
     let ground = rectangle((0., 0.), (10., 10.));
     let ground = builder.add_region(&ground, 0.0, "").unwrap();
@@ -37,7 +37,7 @@ fn two_floors() -> (GeometryBuilder, usize, usize) {
 }
 
 /// Joins `two_floors` by a flight.
-fn connect(builder: &mut GeometryBuilder, ground: usize, upper: usize) -> Result<usize> {
+fn connect(builder: &mut GeometryBuilder, ground: RegionId, upper: RegionId) -> Result<RegionId> {
     let (from, to) = (edge((10., 0.), (10., 10.)), edge((14., 0.), (14., 10.)));
     builder.connect_regions(ground, from, upper, to, "")
 }
@@ -45,8 +45,13 @@ fn connect(builder: &mut GeometryBuilder, ground: usize, upper: usize) -> Result
 /// Checks that the seam (between regions `from` and `to`) connects `a` and `b` and that the point
 /// `inside` is left to the seam (has to be in region `from`).
 #[track_caller]
-fn assert_seam(geometry: &Geometry, (from, to): (usize, usize), (a, b): (Xy, Xy), inside: Xy) {
-    let region = &geometry.region_graph_2d().unwrap()[from];
+fn assert_seam(
+    geometry: &Geometry,
+    (from, to): (RegionId, RegionId),
+    (a, b): (Xy, Xy),
+    inside: Xy,
+) {
+    let region = &geometry.region_graph_2d().unwrap()[from.0];
     let (_, seam) = region.seams.iter().find(|(other, _)| *other == to).unwrap();
     let ring = region.polygon.rings().nth(seam.ring).unwrap();
     let source = ring[seam.index];
@@ -134,7 +139,7 @@ fn polygon_rings_have_correct_orientation() {
     let region = builder.add_region(&input, 0.0, "").unwrap();
 
     let geometry = builder.build().unwrap();
-    let poly = &geometry.region_graph_2d().unwrap()[region].polygon;
+    let poly = &geometry.region_graph_2d().unwrap()[region.0].polygon;
     // boundary should be counterclockwise, hole clockwise.
     assert_same_ring(&poly.outer, &[(0., 0.), (10., 0.), (10., 10.), (0., 10.)]);
     assert_eq!(poly.holes.len(), 1);
@@ -146,7 +151,7 @@ fn check_stairs_poly() {
     let stair = straight_stair_to_a_landing();
     let graph = stair.geometry.region_graph_2d().unwrap();
     assert_eq!(graph.len(), 3);
-    let flight = &graph[stair.connector].polygon;
+    let flight = &graph[stair.connector.0].polygon;
     assert_same_ring(&flight.outer, &[(10., 0.), (15., 0.), (15., 8.), (10., 8.)]);
     assert!(flight.holes.is_empty());
 }
@@ -161,7 +166,7 @@ fn seams_of_connection() {
     let graph = geo.region_graph_2d().unwrap();
     let seams: usize = graph.iter().map(|region| region.seams.len()).sum();
     assert_eq!(seams, 4); // both directions at each seam
-    let is_joined = |from: usize, to| graph[from].seams.iter().any(|(other, _)| *other == to);
+    let is_joined = |from: RegionId, to| graph[from.0].seams.iter().any(|(other, _)| *other == to);
     assert!(!is_joined(ground, landing));
     assert!(!is_joined(landing, ground));
 
@@ -188,7 +193,7 @@ fn seam_on_hole_edge() {
     let stairs = stairs.unwrap();
 
     let geometry = builder.build().unwrap();
-    let (other, seam) = &geometry.region_graph_2d().unwrap()[ground].seams[0];
+    let (other, seam) = &geometry.region_graph_2d().unwrap()[ground.0].seams[0];
     assert_eq!((*other, seam.ring), (stairs, 1));
     assert_seam(&geometry, (ground, stairs), ((2., 3.), (2., 7.)), (1., 5.));
     assert_seam(&geometry, (stairs, ground), ((2., 7.), (2., 3.)), (7., 5.));
@@ -312,7 +317,7 @@ fn connector_ignores_seam_direction() {
 fn connect_floors(
     (first, first_height, from): (PolyWithHoles, f64, (Xy, Xy)),
     (second, second_height, to): (PolyWithHoles, f64, (Xy, Xy)),
-) -> Result<usize> {
+) -> Result<RegionId> {
     let mut builder = GeometryBuilder::new();
     let first = builder.add_region(&first, first_height, "").unwrap();
     let second = builder.add_region(&second, second_height, "").unwrap();

@@ -43,7 +43,7 @@ Data flow:
 
 ```
 Geometry (C++ RegionGraph2D)
-   └─► to_floorfield()  ── plain structs ──►  validate_graph()
+   └─► to_floorfield()  ── plain structs ──►  checked_seams()
                                                    │
                                    per-region grid on shared lattice
                                    + speed field (walls slow down, portals don't)
@@ -76,7 +76,7 @@ Each decision uses the same layout: **Decision**, **Why**, **Trade-off**, and an
 
 ### 3.2 Input is plain structs, checked once
 - **Decision:** 
-  - `RegionGraph`, `Region`, `Ring`, `Seam` and `AreaPiece` are plain shared structs that mirror `RegionGraph2D`. C++ only copies the data into them. `region_graph::validate_graph` checks everything before anything is allocated.
+  - `RegionGraph`, `Region`, `Ring`, `Seam` and `AreaPiece` are plain shared structs that mirror `RegionGraph2D`. C++ only copies the data into them. `region_graph::checked_seams` checks everything before anything is allocated.
 - **Why:** 
   - There is a single place for validation, and a `MultiRegionFloorfield` can only exist for a graph that passed. The field keeps no reference to the graph, so one graph can back many fields.
 - **Trade-off:** 

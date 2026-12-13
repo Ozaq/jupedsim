@@ -5,7 +5,7 @@ use simulator::{
     Error, Result,
     floorfield_routing_engine::FloorfieldOptions,
     generic_agent::AgentId,
-    geometry::Location,
+    geometry::{Location, RegionId},
     kernel::Point,
     operational_models::{CollisionFreeSpeedModelTordeux2016, OperationalModel},
     polygon::Polygon,
@@ -40,7 +40,7 @@ pub fn simulation_on(
 /// A simulation in a single room.
 pub struct InARoom {
     pub sim: Simulation,
-    pub room_id: usize,
+    pub room_id: RegionId,
 }
 
 impl InARoom {
@@ -91,11 +91,11 @@ impl InARoom {
     }
 }
 
-pub fn at(sim: &Simulation, (x, y): Xy, region_id: usize) -> Location {
+pub fn at(sim: &Simulation, (x, y): Xy, region_id: RegionId) -> Location {
     sim.get_location(Point::new(x, y), region_id).unwrap()
 }
 
-pub fn area(outline: &[Xy], region_id: usize) -> StageArea {
+pub fn area(outline: &[Xy], region_id: RegionId) -> StageArea {
     StageArea {
         polygon: Polygon::new(&ring(outline)).unwrap(),
         region_id,
@@ -103,7 +103,7 @@ pub fn area(outline: &[Xy], region_id: usize) -> StageArea {
 }
 
 /// A 1 x 1 square around `center`.
-pub fn square((x, y): Xy, region_id: usize) -> StageArea {
+pub fn square((x, y): Xy, region_id: RegionId) -> StageArea {
     let corners = rectangle_points((x - 0.5, y - 0.5), (x + 0.5, y + 0.5));
     StageArea {
         polygon: Polygon::new(&corners).unwrap(),
@@ -120,7 +120,7 @@ pub fn fixed(source: Option<StageId>, next: StageId) -> RouteTransitionDescripti
 }
 
 /// A route to one waypoint, so that agents have somewhere to be routed to.
-pub fn route_to(sim: &Simulation, position: Xy, region_id: usize) -> Result<(RouteId, StageId)> {
+pub fn route_to(sim: &Simulation, position: Xy, region_id: RegionId) -> Result<(RouteId, StageId)> {
     let description = StageDescription {
         kind: StageKind::Waypoint,
         areas: vec![square(position, region_id)],

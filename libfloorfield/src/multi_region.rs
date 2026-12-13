@@ -22,7 +22,7 @@
 use crate::fsm;
 use crate::geometry::{self, GridParams, GridSpec, MIN_SPEED, bounding_box};
 use crate::region_graph::{self, DirectedSeam};
-use crate::{AreaPiece, RegionGraph, Ring};
+use crate::{AreaPiece, DestinationId, RegionGraph, RegionId, Ring};
 #[cfg(test)]
 use geo::{Point, Polygon};
 use std::cmp::Ordering;
@@ -41,10 +41,10 @@ pub struct FieldSettings {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MultiRegionError {
     InvalidInput(String),
-    UnknownRegion(usize),
-    UnknownDestination(usize),
+    UnknownRegion(RegionId),
+    UnknownDestination(DestinationId),
     NotRoutable {
-        region: usize,
+        region: RegionId,
         x: f64,
         y: f64,
     },
@@ -125,6 +125,25 @@ impl RegionGrid {
         self.walkable[cell as usize]
     }
 
+    /// Solve the region from `seeds`. The first solve starts cold, from
+    /// infinity. A region solved again starts warm, from its `previous` field:
+    /// seeds are only ever added or lowered, never removed or raised, so that
+    /// field is an upper bound on the new one - what `fsm::solve_into` needs -
+    /// and the sweeps only relax what the improved seeds reach. The result is
+    /// the same as from a cold start.
+    fn solve(&self, speed: &[f32], previous: Option<Vec<f32>>, seeds: &[(u32, f32)]) -> Vec<f32> {
+        let mut out = previous.unwrap_or_else(|| vec![f32::INFINITY; self.grid.cell_count()]);
+        fsm::solve_into(
+            &mut out,
+            speed,
+            seeds,
+            self.grid.width as usize,
+            self.grid.height as usize,
+            self.grid.cell_size as f32,
+        );
+        out
+    }
+
     fn row_col(&self, cell: u32) -> (i32, i32) {
         (
             (cell / self.grid.width) as i32,
@@ -136,7 +155,7 @@ impl RegionGrid {
 /// A seam rasterised: pairs of cells facing each other across it. The region
 /// it leaves from is implied: `out_seams[from]` lists it.
 struct SeamCells {
-    to: usize,
+    to: RegionId,
     /// (cell in `from`, cell in `to`, distance between their centres). The
     /// time to cross depends on the speed field, see `crossing_time`.
     pairs: Vec<(u32, u32, f64)>,
@@ -144,7 +163,7 @@ struct SeamCells {
 
 /// The part of a destination lying in one region.
 struct Source {
-    region: usize,
+    region: RegionId,
     /// Sorted, walkable cells of `region`.
     cells: Vec<u32>,
     kind: SourceKind,
@@ -173,7 +192,7 @@ impl Destination {
     fn cells_per_region(&self, region_count: usize) -> Vec<Vec<u32>> {
         let mut cells = vec![Vec::new(); region_count];
         for s in &self.sources {
-            cells[s.region].extend_from_slice(&s.cells);
+            cells[s.region.0].extend_from_slice(&s.cells);
         }
         cells.into_iter().map(|c| unique(c.into_iter())).collect()
     }
@@ -218,7 +237,7 @@ impl MultiRegionFloorfield {
             cell_size,
             wall_influence_radius,
         } = *settings;
-        region_graph::validate_graph(graph)?;
+        let directed = region_graph::checked_seams(graph)?;
         validate_settings(settings)?;
         // The lattice is anchored at the lower-left corner of everything.
         let mut origin = [f64::INFINITY; 2];
@@ -241,13 +260,13 @@ impl MultiRegionFloorfield {
             .collect();
         check_cell_counts(&spec, &boxes)?;
 
-        let directed = region_graph::directed_seams(graph);
         let regions: Vec<RegionGrid> = graph
             .regions
             .iter()
             .zip(&boxes)
             .enumerate()
             .map(|(id, (region, &(min, max)))| {
+                let id = RegionId(id);
                 let (grid, offset) = spec.cover(min, max);
                 let portals = region_graph::portals(graph, id);
                 // Cell centres on a seam belong to the region with the lower id.
@@ -279,10 +298,10 @@ impl MultiRegionFloorfield {
             .iter()
             .enumerate()
             .map(|(index, seam)| {
-                out_seams[seam.from].push(index);
+                out_seams[seam.from.0].push(index);
                 SeamCells {
                     to: seam.to,
-                    pairs: seam_pairs(&spec, &regions[seam.from], &regions[seam.to], seam),
+                    pairs: seam_pairs(&spec, &regions[seam.from.0], &regions[seam.to.0], seam),
                 }
             })
             .collect();
@@ -304,13 +323,13 @@ impl MultiRegionFloorfield {
         self.regions.len()
     }
 
-    pub fn grid(&self, region: usize) -> Result<&GridParams> {
+    pub fn grid(&self, region: RegionId) -> Result<&GridParams> {
         Ok(&self.region(region)?.grid)
     }
 
     /// Which cells of `region`'s grid are walkable, row-major. Fixed by the
     /// geometry.
-    pub fn walkable(&self, region: usize) -> Result<&[bool]> {
+    pub fn walkable(&self, region: RegionId) -> Result<&[bool]> {
         Ok(&self.region(region)?.walkable)
     }
 
@@ -320,7 +339,7 @@ impl MultiRegionFloorfield {
     /// this is false, and only there. The point is not tested against the
     /// region's polygon: the caller knows that it lies in the region, its
     /// boundary included.
-    pub fn can_route_from(&self, region: usize, x: f64, y: f64) -> bool {
+    pub fn can_route_from(&self, region: RegionId, x: f64, y: f64) -> bool {
         self.covered(region, x, y)
             .is_ok_and(|g| nearest_walkable(&self.spec, g, [x, y], None).is_some())
     }
@@ -336,18 +355,18 @@ impl MultiRegionFloorfield {
     /// The speed field of `region` used by every destination without an
     /// override there, row-major on its grid: 0 on cells that are not
     /// walkable.
-    pub fn default_speed(&self, region: usize) -> Result<&[f32]> {
+    pub fn default_speed(&self, region: RegionId) -> Result<&[f32]> {
         Ok(&self.region(region)?.default_speed)
     }
 
     /// Replace the default speed field of `region`, see `checked_speed` for
     /// what `values` must hold. Destinations using it are solved again on
     /// their next query.
-    pub fn set_default_speed(&mut self, region: usize, values: &[f32]) -> Result<()> {
+    pub fn set_default_speed(&mut self, region: RegionId, values: &[f32]) -> Result<()> {
         let speed = self.checked_speed(region, values)?;
-        self.regions[region].default_speed = speed;
+        self.regions[region.0].default_speed = speed;
         for d in &mut self.destinations {
-            if d.speed_override[region].is_none() {
+            if d.speed_override[region.0].is_none() {
                 d.solution = None;
             }
         }
@@ -356,35 +375,40 @@ impl MultiRegionFloorfield {
 
     /// The speed field `dest` is solved with in `region`: its override there,
     /// else the region's default.
-    pub fn speed(&self, region: usize, dest: usize) -> Result<&[f32]> {
+    pub fn speed(&self, region: RegionId, dest: DestinationId) -> Result<&[f32]> {
         self.region(region)?;
         Ok(self.speed_of(self.destination(dest)?, region))
     }
 
     /// Whether `dest` has its own speed field in `region`.
-    pub fn has_speed_override(&self, region: usize, dest: usize) -> Result<bool> {
+    pub fn has_speed_override(&self, region: RegionId, dest: DestinationId) -> Result<bool> {
         self.region(region)?;
-        Ok(self.destination(dest)?.speed_override[region].is_some())
+        Ok(self.destination(dest)?.speed_override[region.0].is_some())
     }
 
     /// Solve `dest` with `values` in `region` instead of the default speed
     /// field, see `checked_speed` for what `values` must hold. Other
     /// destinations are not affected; `dest` is solved again on its next query.
-    pub fn set_speed_override(&mut self, region: usize, dest: usize, values: &[f32]) -> Result<()> {
+    pub fn set_speed_override(
+        &mut self,
+        region: RegionId,
+        dest: DestinationId,
+        values: &[f32],
+    ) -> Result<()> {
         self.destination(dest)?;
         let speed = self.checked_speed(region, values)?;
-        let d = &mut self.destinations[dest];
-        d.speed_override[region] = Some(speed);
+        let d = &mut self.destinations[dest.0];
+        d.speed_override[region.0] = Some(speed);
         d.solution = None;
         Ok(())
     }
 
     /// Solve `dest` with the default speed field of `region` again.
-    pub fn clear_speed_override(&mut self, region: usize, dest: usize) -> Result<()> {
+    pub fn clear_speed_override(&mut self, region: RegionId, dest: DestinationId) -> Result<()> {
         self.region(region)?;
         self.destination(dest)?;
-        let d = &mut self.destinations[dest];
-        if d.speed_override[region].take().is_some() {
+        let d = &mut self.destinations[dest.0];
+        if d.speed_override[region.0].take().is_some() {
             d.solution = None;
         }
         Ok(())
@@ -395,7 +419,12 @@ impl MultiRegionFloorfield {
     /// A point destination. Snaps to the nearest walkable cell within two
     /// cells of the point. Non-finite coordinates are invalid input; a point
     /// with no walkable cell that close is not routable.
-    pub fn add_point_destination(&mut self, region: usize, x: f64, y: f64) -> Result<usize> {
+    pub fn add_point_destination(
+        &mut self,
+        region: RegionId,
+        x: f64,
+        y: f64,
+    ) -> Result<DestinationId> {
         check_finite(x, y)?;
         let source = self.point_source(region, x, y)?;
         Ok(self.push_destination(vec![source]))
@@ -404,7 +433,7 @@ impl MultiRegionFloorfield {
     /// One destination made of several polygons, each within one region: every
     /// walkable cell whose centre lies inside a piece is a source. Agents head
     /// for whichever part is nearest in travel time.
-    pub fn add_area_destination(&mut self, pieces: &[AreaPiece]) -> Result<usize> {
+    pub fn add_area_destination(&mut self, pieces: &[AreaPiece]) -> Result<DestinationId> {
         if pieces.is_empty() {
             return Err(MultiRegionError::InvalidInput(
                 "an area destination needs at least one piece".into(),
@@ -423,17 +452,17 @@ impl MultiRegionFloorfield {
     }
 
     /// Whether `dest` is a registered destination id.
-    pub fn has_destination(&self, dest: usize) -> bool {
-        dest < self.destinations.len()
+    pub fn has_destination(&self, dest: DestinationId) -> bool {
+        dest.0 < self.destinations.len()
     }
 
     /// Travel time to the destination for every cell of `region`.
     /// Obstacle cells are infinite.
-    pub fn travel_times(&mut self, region: usize, dest: usize) -> Result<Vec<f32>> {
+    pub fn travel_times(&mut self, region: RegionId, dest: DestinationId) -> Result<Vec<f32>> {
         self.region(region)?;
         let sol = self.solution(dest)?;
-        let halo = &sol.halo[region];
-        Ok(match &sol.query[region] {
+        let halo = &sol.halo[region.0];
+        Ok(match &sol.query[region.0] {
             Some(query) => (0u32..)
                 .zip(query)
                 .map(|(cell, t)| {
@@ -444,7 +473,7 @@ impl MultiRegionFloorfield {
                     }
                 })
                 .collect(),
-            None => vec![f32::INFINITY; self.regions[region].grid.cell_count()],
+            None => vec![f32::INFINITY; self.regions[region.0].grid.cell_count()],
         })
     }
 
@@ -466,30 +495,37 @@ impl MultiRegionFloorfield {
     /// destination; a point outside the region's grid or without a walkable
     /// cell near it (`NotRoutable`). Solves the destination on first use, which
     /// can fail with `NotConverged`.
-    pub fn direction(&mut self, region: usize, x: f64, y: f64, dest: usize) -> Result<(f64, f64)> {
+    pub fn direction(
+        &mut self,
+        region: RegionId,
+        x: f64,
+        y: f64,
+        dest: DestinationId,
+    ) -> Result<(f64, f64)> {
         let g = self.covered(region, x, y)?;
         let cell = nearest_walkable(&self.spec, g, [x, y], None)
             .ok_or(MultiRegionError::NotRoutable { region, x, y })?;
         self.solution(dest)?;
-        let d = &self.destinations[dest];
+        let d = &self.destinations[dest.0];
         let source = d
             .sources
             .iter()
             .find(|s| s.region == region && s.cells.binary_search(&cell).is_ok())
             .map(|s| s.kind);
-        let query = d.solution.as_ref().expect("solved above").query[region].as_deref();
+        let query = d.solution.as_ref().expect("solved above").query[region.0].as_deref();
         if source.is_none() {
             let in_source = |c: u32| {
                 d.sources
                     .iter()
                     .any(|s| s.region == region && s.cells.binary_search(&c).is_ok())
             };
-            let blended = interpolated_direction(&self.regions[region], query, (x, y), &in_source);
+            let blended =
+                interpolated_direction(&self.regions[region.0], query, (x, y), &in_source);
             if let Some(dir) = blended {
                 return Ok(dir);
             }
         }
-        direction_at_cell(&self.regions[region], query, cell, source, (x, y))
+        direction_at_cell(&self.regions[region.0], query, cell, source, (x, y))
             .ok_or_else(|| no_descent(region, (x, y), dest))
     }
 
@@ -499,12 +535,12 @@ impl MultiRegionFloorfield {
     ///
     /// Works on cells directly: the solution and the destination's cells are
     /// looked up once, not once per cell as calling `direction` would.
-    pub fn directions(&mut self, region: usize, dest: usize) -> Result<Vec<(f64, f64)>> {
+    pub fn directions(&mut self, region: RegionId, dest: DestinationId) -> Result<Vec<(f64, f64)>> {
         self.region(region)?;
         self.solution(dest)?;
-        let g = &self.regions[region];
-        let d = &self.destinations[dest];
-        let Some(query) = d.solution.as_ref().expect("solved above").query[region].as_deref()
+        let g = &self.regions[region.0];
+        let d = &self.destinations[dest.0];
+        let Some(query) = d.solution.as_ref().expect("solved above").query[region.0].as_deref()
         else {
             return Ok(vec![(f64::NAN, f64::NAN); g.grid.cell_count()]);
         };
@@ -534,34 +570,40 @@ impl MultiRegionFloorfield {
     /// Travel time from (x, y) in `region` to `dest`: zero inside it. Taken at
     /// the same cell as `direction`, with the same errors. Solves the
     /// destination on first use.
-    pub fn travel_time(&mut self, region: usize, x: f64, y: f64, dest: usize) -> Result<f32> {
+    pub fn travel_time(
+        &mut self,
+        region: RegionId,
+        x: f64,
+        y: f64,
+        dest: DestinationId,
+    ) -> Result<f32> {
         let g = self.covered(region, x, y)?;
         let cell = nearest_walkable(&self.spec, g, [x, y], None)
             .ok_or(MultiRegionError::NotRoutable { region, x, y })?;
         let sol = self.solution(dest)?;
-        Ok(sol.query[region]
+        Ok(sol.query[region.0]
             .as_ref()
             .map_or(f32::INFINITY, |query| query[cell as usize]))
     }
 
     // ── Internals ───────────────────────────────────────────────────────────
 
-    fn region(&self, region: usize) -> Result<&RegionGrid> {
+    fn region(&self, region: RegionId) -> Result<&RegionGrid> {
         self.regions
-            .get(region)
+            .get(region.0)
             .ok_or(MultiRegionError::UnknownRegion(region))
     }
 
-    fn destination(&self, dest: usize) -> Result<&Destination> {
+    fn destination(&self, dest: DestinationId) -> Result<&Destination> {
         self.destinations
-            .get(dest)
+            .get(dest.0)
             .ok_or(MultiRegionError::UnknownDestination(dest))
     }
 
-    fn speed_of<'a>(&'a self, d: &'a Destination, region: usize) -> &'a [f32] {
-        d.speed_override[region]
+    fn speed_of<'a>(&'a self, d: &'a Destination, region: RegionId) -> &'a [f32] {
+        d.speed_override[region.0]
             .as_deref()
-            .unwrap_or(&self.regions[region].default_speed)
+            .unwrap_or(&self.regions[region.0].default_speed)
     }
 
     /// A speed field for `region` from user input: one value per cell of its
@@ -570,7 +612,7 @@ impl MultiRegionFloorfield {
     /// is the geometry's to decide, and a tiny one would make travel times
     /// infinite. Values on cells that are not walkable are ignored and come
     /// out as 0.
-    fn checked_speed(&self, region: usize, values: &[f32]) -> Result<Vec<f32>> {
+    fn checked_speed(&self, region: RegionId, values: &[f32]) -> Result<Vec<f32>> {
         let g = self.region(region)?;
         if values.len() != g.grid.cell_count() {
             return Err(MultiRegionError::InvalidInput(format!(
@@ -604,7 +646,7 @@ impl MultiRegionFloorfield {
     /// (`NotRoutable`). A point outside the polygon but inside the grid passes:
     /// next to a slanted wall an agent can stand in an obstacle cell and still
     /// get a direction from the nearest walkable one.
-    fn covered(&self, region: usize, x: f64, y: f64) -> Result<&RegionGrid> {
+    fn covered(&self, region: RegionId, x: f64, y: f64) -> Result<&RegionGrid> {
         check_finite(x, y)?;
         let g = self.region(region)?;
         g.local(self.spec.lattice_cell(x, y))
@@ -613,7 +655,7 @@ impl MultiRegionFloorfield {
     }
 
     /// The walkable cell for a point: see `add_point_destination`.
-    fn point_source(&self, region: usize, x: f64, y: f64) -> Result<Source> {
+    fn point_source(&self, region: RegionId, x: f64, y: f64) -> Result<Source> {
         let g = self.region(region)?;
         let cell = nearest_walkable(&self.spec, g, [x, y], None)
             .ok_or(MultiRegionError::NotRoutable { region, x, y })?;
@@ -637,7 +679,7 @@ impl MultiRegionFloorfield {
     /// The walkable cells inside a piece; one covering no cell centre falls
     /// back to the cell of a point inside the piece (not its bounding box
     /// centre, which can lie outside an L or a ring).
-    fn piece_source(&self, region: usize, outer: &Ring) -> Result<Source> {
+    fn piece_source(&self, region: RegionId, outer: &Ring) -> Result<Source> {
         region_graph::check_ring(outer).map_err(|msg| {
             MultiRegionError::InvalidInput(format!("area piece in region {region}: ring {msg}"))
         })?;
@@ -695,54 +737,29 @@ impl MultiRegionFloorfield {
         Ok(())
     }
 
-    fn push_destination(&mut self, sources: Vec<Source>) -> usize {
+    fn push_destination(&mut self, sources: Vec<Source>) -> DestinationId {
         self.destinations.push(Destination {
             sources,
             speed_override: vec![None; self.regions.len()],
             solution: None,
         });
-        self.destinations.len() - 1
+        DestinationId(self.destinations.len() - 1)
     }
 
-    fn solution(&mut self, dest: usize) -> Result<&Solution> {
+    fn solution(&mut self, dest: DestinationId) -> Result<&Solution> {
         let d = self.destination(dest)?;
         if d.solution.is_none() {
             let cells = d.cells_per_region(self.regions.len());
             let speeds: Vec<&[f32]> = (0..self.regions.len())
-                .map(|r| self.speed_of(d, r))
+                .map(|r| self.speed_of(d, RegionId(r)))
                 .collect();
             let sol = self.solve(&cells, &speeds)?;
-            self.destinations[dest].solution = Some(sol);
+            self.destinations[dest.0].solution = Some(sol);
         }
-        Ok(self.destinations[dest].solution.as_ref().expect("just set"))
-    }
-
-    /// Solve `region` from its sources and seeds. The first solve starts
-    /// cold, from infinity. A region solved again starts warm, from its
-    /// `previous` field: seeds are only ever added or lowered, never removed or
-    /// raised, so that field is an upper bound on the new one - what
-    /// `fsm::solve_into_seeded` needs - and the sweeps only relax what the
-    /// improved seeds reach. The result is the same as from a cold start.
-    fn solve_region(
-        &self,
-        region: usize,
-        speed: &[f32],
-        previous: Option<Vec<f32>>,
-        sources: &[u32],
-        seeds: &[f32],
-    ) -> Vec<f32> {
-        let g = &self.regions[region];
-        let mut out = previous.unwrap_or_else(|| vec![f32::INFINITY; g.grid.cell_count()]);
-        fsm::solve_into_seeded(
-            &mut out,
-            speed,
-            sources,
-            seeds,
-            g.grid.width as usize,
-            g.grid.height as usize,
-            self.spec.cell_size as f32,
-        );
-        out
+        Ok(self.destinations[dest.0]
+            .solution
+            .as_ref()
+            .expect("just set"))
     }
 
     /// Label-correcting propagation. The destination's cells (`dest_cells`,
@@ -785,14 +802,13 @@ impl MultiRegionFloorfield {
             if pops > budget {
                 return Err(MultiRegionError::NotConverged);
             }
-            let mut sources: Vec<(u32, f32)> = seeds[r].iter().map(|(&c, &t)| (c, t)).collect();
-            sources.sort_unstable_by_key(|&(c, _)| c); // deterministic
-            let (cells, values): (Vec<u32>, Vec<f32>) = sources.into_iter().unzip();
-            let field = self.solve_region(r, speeds[r], fields[r].take(), &cells, &values);
+            let mut sorted: Vec<(u32, f32)> = seeds[r].iter().map(|(&c, &t)| (c, t)).collect();
+            sorted.sort_unstable_by_key(|&(c, _)| c); // deterministic
+            let field = self.regions[r].solve(speeds[r], fields[r].take(), &sorted);
 
             for &s in &self.out_seams[r] {
                 let seam = &self.seams[s];
-                let y = seam.to;
+                let y = seam.to.0;
                 let mut improved = false;
                 for &(cr, cy, dist) in &seam.pairs {
                     let t = field[cr as usize] + crossing_time(speeds[r], speeds[y], cr, cy, dist);
@@ -832,11 +848,11 @@ impl MultiRegionFloorfield {
             let mut writes = Vec::new();
             for &s in &self.out_seams[r] {
                 let seam = &self.seams[s];
-                let Some(other) = &query[seam.to] else {
+                let Some(other) = &query[seam.to.0] else {
                     continue;
                 };
                 for &(_, cy, _) in &seam.pairs {
-                    let lattice = self.regions[seam.to].lattice(cy);
+                    let lattice = self.regions[seam.to.0].lattice(cy);
                     writes.push((lattice, other[cy as usize]));
                 }
             }
@@ -1097,7 +1113,7 @@ fn interpolated_direction(
 
 /// The error for a `None` from `direction_at_cell`: a bug, reported rather
 /// than panicking across the FFI boundary.
-fn no_descent(region: usize, (x, y): (f64, f64), dest: usize) -> MultiRegionError {
+fn no_descent(region: RegionId, (x, y): (f64, f64), dest: DestinationId) -> MultiRegionError {
     MultiRegionError::Internal(format!(
         "no way down from ({x}, {y}) in region {region} to destination {dest}"
     ))
@@ -1154,7 +1170,7 @@ fn unique(cells: impl Iterator<Item = u32>) -> Vec<u32> {
 }
 
 /// Both settings must be positive and finite. (The graph is checked by
-/// `region_graph::validate_graph`.)
+/// `region_graph::checked_seams`.)
 fn validate_settings(settings: &FieldSettings) -> Result<()> {
     let invalid = |msg: &str| Err(MultiRegionError::InvalidInput(msg.to_string()));
     // `!(x > 0.0)` also rejects NaN.
@@ -1263,9 +1279,15 @@ mod tests {
     }
 
     /// Time at a world point.
-    fn time_at(ff: &mut MultiRegionFloorfield, region: usize, x: f64, y: f64, dest: usize) -> f64 {
+    fn time_at(
+        ff: &mut MultiRegionFloorfield,
+        region: RegionId,
+        x: f64,
+        y: f64,
+        dest: DestinationId,
+    ) -> f64 {
         let tt = ff.travel_times(region, dest).unwrap();
-        let g = &ff.regions[region];
+        let g = &ff.regions[region.0];
         f64::from(tt[g.local(ff.spec.lattice_cell(x, y)).unwrap() as usize])
     }
 
@@ -1277,12 +1299,13 @@ mod tests {
     /// or a zero direction), off the surface, or after a step budget.
     fn walk(
         ff: &mut MultiRegionFloorfield,
-        region: usize,
+        region: RegionId,
         x: f64,
         y: f64,
-        dest: usize,
-    ) -> Vec<(usize, f64, f64)> {
+        dest: DestinationId,
+    ) -> Vec<(RegionId, f64, f64)> {
         use geo::Intersects;
+        let regions = (0..ff.regions.len()).map(RegionId);
         let (mut r, mut px, mut py) = (region, x, y);
         let mut points = vec![(r, px, py)];
         for _ in 0..2000 {
@@ -1298,8 +1321,8 @@ mod tests {
             let (nx, ny) = (px + CS * dx, py + CS * dy);
             let p = Point::new(nx, ny);
             let Some(next) = std::iter::once(r)
-                .chain(0..ff.regions.len())
-                .find(|&c| ff.regions[c].shape.intersects(&p))
+                .chain(regions.clone())
+                .find(|&c| ff.regions[c.0].shape.intersects(&p))
             else {
                 break;
             };
@@ -1319,7 +1342,7 @@ mod tests {
             0., 0., 5., 0., 5., 2.47, 7., 2.47, 7., 2.53, 5., 2.53, 5., 5., 0., 5.,
         ]);
         let mut ff = build(vec![region(outer)], vec![]).unwrap();
-        let dest = ff.add_point_destination(0, 1.0, 1.0).unwrap();
+        let dest = ff.add_point_destination(R0, 1.0, 1.0).unwrap();
         for (x, y, routable) in [
             (2.5, 2.5, true),   // in the room
             (5.0, 1.0, true),   // on its wall, the boundary of the polygon
@@ -1327,20 +1350,20 @@ mod tests {
             (6.9, 2.5, false),  // deep in the slit
             (40.0, 2.5, false), // off the grid
         ] {
-            assert_eq!(ff.can_route_from(0, x, y), routable, "({x}, {y})");
-            let not_routable = Err(MultiRegionError::NotRoutable { region: 0, x, y });
+            assert_eq!(ff.can_route_from(R0, x, y), routable, "({x}, {y})");
+            let not_routable = Err(MultiRegionError::NotRoutable { region: R0, x, y });
             assert_eq!(
-                ff.direction(0, x, y, dest).map(|_| ()) != not_routable,
+                ff.direction(R0, x, y, dest).map(|_| ()) != not_routable,
                 routable,
                 "direction at ({x}, {y})"
             );
             assert_eq!(
-                ff.travel_time(0, x, y, dest).map(|_| ()) != not_routable,
+                ff.travel_time(R0, x, y, dest).map(|_| ()) != not_routable,
                 routable,
                 "travel time at ({x}, {y})"
             );
         }
-        assert!(!ff.can_route_from(1, 2.5, 2.5), "an unknown region");
+        assert!(!ff.can_route_from(R1, 2.5, 2.5), "an unknown region");
     }
 
     /// An agent inside the polygon but in a cell whose centre lies outside it
@@ -1354,7 +1377,7 @@ mod tests {
         // so it cuts through cells off the lattice.
         let outer = ring(&[0., 0., 10., 0., 10.1, 5., 5., 5., 5., 10., 0., 10.]);
         let mut ff = build(vec![region(outer)], vec![]).unwrap();
-        let dest = ff.add_point_destination(0, 2.5, 9.0).unwrap();
+        let dest = ff.add_point_destination(R0, 2.5, 9.0).unwrap();
 
         let (x, y) = (10.02, 2.0);
         let g = &ff.regions[0];
@@ -1364,7 +1387,7 @@ mod tests {
             "the agent must stand in an obstacle cell"
         );
 
-        let (dx, dy) = ff.direction(0, x, y, dest).unwrap();
+        let (dx, dy) = ff.direction(R0, x, y, dest).unwrap();
         assert!(
             (dx.hypot(dy) - 1.0).abs() < 1e-12,
             "expected a unit vector, got ({dx:.2}, {dy:.2})"
@@ -1373,7 +1396,7 @@ mod tests {
 
         // The whole path goes around the inner corner, never across the
         // missing quarter x > 5, y > 5.
-        let path = walk(&mut ff, 0, x, y, dest);
+        let path = walk(&mut ff, R0, x, y, dest);
         for &(_, px, py) in &path {
             assert!(
                 !(px > 5.0 + CS && py > 5.0 + CS),
@@ -1387,19 +1410,21 @@ mod tests {
     /// so agents arriving there are not sent into the wall.
     #[test]
     fn point_destination_anchor_is_walkable() {
-        let anchor =
-            |ff: &MultiRegionFloorfield, dest: usize| match ff.destinations[dest].sources[0].kind {
-                SourceKind::Point { anchor } => anchor,
-                SourceKind::Area => panic!("a point destination"),
-            };
+        let anchor = |ff: &MultiRegionFloorfield, dest: DestinationId| match ff.destinations[dest.0]
+            .sources[0]
+            .kind
+        {
+            SourceKind::Point { anchor } => anchor,
+            SourceKind::Area => panic!("a point destination"),
+        };
         let mut ff = whole_corridor();
-        let inside = ff.add_point_destination(0, 10.05, 2.0).unwrap();
+        let inside = ff.add_point_destination(R0, 10.05, 2.0).unwrap();
         assert_eq!(anchor(&ff, inside), (10.05, 2.0));
 
         // Just below the corridor's bottom wall (y = 0): an obstacle cell.
-        let on_wall = ff.add_point_destination(0, 10.05, -0.1).unwrap();
+        let on_wall = ff.add_point_destination(R0, 10.05, -0.1).unwrap();
         let (ax, ay) = anchor(&ff, on_wall);
-        let cell = ff.destinations[on_wall].sources[0].cells[0];
+        let cell = ff.destinations[on_wall.0].sources[0].cells[0];
         assert_eq!(
             (ax, ay),
             ff.regions[0].grid.cell_center(cell),
@@ -1417,8 +1442,8 @@ mod tests {
         let l = [
             10.0, 1.0, 10.2, 1.0, 10.2, 1.05, 10.05, 1.05, 10.05, 1.2, 10.0, 1.2,
         ];
-        let dest = ff.add_area_destination(&[piece(0, ring(&l))]).unwrap();
-        let source = &ff.destinations[dest].sources[0];
+        let dest = ff.add_area_destination(&[piece(R0, ring(&l))]).unwrap();
+        let source = &ff.destinations[dest.0].sources[0];
         assert_eq!(source.kind, SourceKind::Area);
         let [x, y] = geometry::interior_point(&geometry::polygon(&ring(&l), &[]));
         let g = &ff.regions[0];
@@ -1426,7 +1451,7 @@ mod tests {
             source.cells,
             vec![g.local(ff.spec.lattice_cell(x, y)).unwrap()]
         );
-        assert_eq!(ff.direction(0, x, y, dest).unwrap(), (0.0, 0.0));
+        assert_eq!(ff.direction(R0, x, y, dest).unwrap(), (0.0, 0.0));
     }
 
     /// Coordinates from outside: non-finite ones are invalid input, finite
@@ -1434,7 +1459,7 @@ mod tests {
     #[test]
     fn bad_coordinates_are_reported_not_panicked() {
         let mut ff = whole_corridor();
-        let dest = ff.add_point_destination(0, 10.0, 2.0).unwrap();
+        let dest = ff.add_point_destination(R0, 10.0, 2.0).unwrap();
         fn invalid<T>(r: &Result<T>) -> bool {
             matches!(r, Err(MultiRegionError::InvalidInput(_)))
         }
@@ -1449,22 +1474,22 @@ mod tests {
             (2.0, f64::NEG_INFINITY),
         ];
         for (x, y) in non_finite {
-            assert!(invalid(&ff.add_point_destination(0, x, y)), "({x}, {y})");
-            assert!(invalid(&ff.direction(0, x, y, dest)), "({x}, {y})");
-            assert!(!ff.can_route_from(0, x, y), "({x}, {y})");
+            assert!(invalid(&ff.add_point_destination(R0, x, y)), "({x}, {y})");
+            assert!(invalid(&ff.direction(R0, x, y, dest)), "({x}, {y})");
+            assert!(!ff.can_route_from(R0, x, y), "({x}, {y})");
         }
         // Finite, but so far beyond the grid that the lattice cell saturates
         // at the i64 limits.
         for (x, y) in [(1e300, 2.0), (-1e300, 2.0), (2.0, 1e19), (100.0, 2.0)] {
             assert!(
-                not_routable(&ff.add_point_destination(0, x, y)),
+                not_routable(&ff.add_point_destination(R0, x, y)),
                 "({x}, {y})"
             );
-            assert!(not_routable(&ff.direction(0, x, y, dest)), "({x}, {y})");
-            assert!(!ff.can_route_from(0, x, y), "({x}, {y})");
+            assert!(not_routable(&ff.direction(R0, x, y, dest)), "({x}, {y})");
+            assert!(!ff.can_route_from(R0, x, y), "({x}, {y})");
         }
         // Just outside the polygon, still inside the grid: a direction back in.
-        let (dx, _) = ff.direction(0, 20.1, 2.0, dest).unwrap();
+        let (dx, _) = ff.direction(R0, 20.1, 2.0, dest).unwrap();
         assert!(dx < 0.0);
     }
 
@@ -1510,21 +1535,21 @@ mod tests {
         for target_x in [8.0, 5.0] {
             let mut ring = field(&ring_graph(), CS).unwrap();
             let mut single = field(&whole, CS).unwrap();
-            let dr = ring.add_point_destination(0, target_x, 1.5).unwrap();
-            let ds = single.add_point_destination(0, target_x, 1.5).unwrap();
-            ring.travel_times(0, dr).expect("propagation settles");
+            let dr = ring.add_point_destination(R0, target_x, 1.5).unwrap();
+            let ds = single.add_point_destination(R0, target_x, 1.5).unwrap();
+            ring.travel_times(R0, dr).expect("propagation settles");
 
             // One point per region, and three along the top, the far side.
             for (r, x, y) in [
-                (0, 2.0, 1.5),
-                (1, 8.5, 5.0),
-                (2, 8.5, 8.5),
-                (2, 5.0, 8.5),
-                (2, 1.5, 8.5),
-                (3, 1.5, 5.0),
+                (R0, 2.0, 1.5),
+                (R1, 8.5, 5.0),
+                (R2, 8.5, 8.5),
+                (R2, 5.0, 8.5),
+                (R2, 1.5, 8.5),
+                (R3, 1.5, 5.0),
             ] {
                 let t_ring = time_at(&mut ring, r, x, y, dr);
-                let t_single = time_at(&mut single, 0, x, y, ds);
+                let t_single = time_at(&mut single, R0, x, y, ds);
                 assert!(
                     (t_ring - t_single).abs() <= 0.01 * t_single + 1e-9,
                     "target x {target_x}, ({x}, {y}): ring {t_ring}, single region {t_single}"
@@ -1542,7 +1567,7 @@ mod tests {
             assert!(seam.pairs.len() >= 14, "{} pairs", seam.pairs.len());
             for &(ca, cb, stored) in &seam.pairs {
                 let (xa, ya) = ff.regions[from].grid.cell_center(ca);
-                let (xb, yb) = ff.regions[seam.to].grid.cell_center(cb);
+                let (xb, yb) = ff.regions[seam.to.0].grid.cell_center(cb);
                 let (left_x, right_x) = if from == 0 { (xa, xb) } else { (xb, xa) };
                 assert!(left_x < 10.0 && right_x > 10.0, "pair straddles the seam");
                 // Paired cells face each other: at most a diagonal step apart.
@@ -1558,7 +1583,7 @@ mod tests {
                 // Crossing at the default speed (<= 1) takes at least the
                 // distance, more where the walls slow agents down.
                 let cross = crossing_time(
-                    ff.default_speed(from).unwrap(),
+                    ff.default_speed(RegionId(from)).unwrap(),
                     ff.default_speed(seam.to).unwrap(),
                     ca,
                     cb,
@@ -1577,13 +1602,13 @@ mod tests {
     fn exact_matches_a_single_grid() {
         let mut split = split_corridor();
         let mut whole = whole_corridor();
-        let ds = split.add_point_destination(1, 19.0, 2.0).unwrap();
-        let dw = whole.add_point_destination(0, 19.0, 2.0).unwrap();
+        let ds = split.add_point_destination(R1, 19.0, 2.0).unwrap();
+        let dw = whole.add_point_destination(R0, 19.0, 2.0).unwrap();
 
         for &(x, y) in &[(1.0, 2.0), (5.0, 0.5), (9.5, 3.5), (12.0, 2.0)] {
-            let region = if x < 10.0 { 0 } else { 1 };
+            let region = if x < 10.0 { R0 } else { R1 };
             let s = time_at(&mut split, region, x, y, ds);
-            let w = time_at(&mut whole, 0, x, y, dw);
+            let w = time_at(&mut whole, R0, x, y, dw);
             // One seam crossing costs at most a fraction of a cell.
             assert!(
                 (s - w).abs() < CS,
@@ -1621,25 +1646,25 @@ mod tests {
             assert!(!in_region(1), "row {row}: walkable in region 1 too");
         }
 
-        let ds = split.add_point_destination(1, 9.0, 2.0).unwrap();
-        let dw = whole.add_point_destination(0, 9.0, 2.0).unwrap();
+        let ds = split.add_point_destination(R1, 9.0, 2.0).unwrap();
+        let dw = whole.add_point_destination(R0, 9.0, 2.0).unwrap();
         for &(x, y) in &[(1.0, 2.0), (4.4, 1.0), (SEAM, 2.0), (4.9, 3.0), (7.0, 2.0)] {
-            let region = if x <= SEAM { 0 } else { 1 };
+            let region = if x <= SEAM { R0 } else { R1 };
             let s = time_at(&mut split, region, x, y, ds);
-            let w = time_at(&mut whole, 0, x, y, dw);
+            let w = time_at(&mut whole, R0, x, y, dw);
             assert!(
                 (s - w).abs() < CS,
                 "at ({x}, {y}): split {s:.3} vs whole {w:.3}"
             );
         }
         // Next to the seam, on both sides and on it, the way still leads east.
-        for &(region, x) in &[(0, 4.4), (0, SEAM), (1, 4.8)] {
+        for &(region, x) in &[(R0, 4.4), (R0, SEAM), (R1, 4.8)] {
             let (dx, _) = split.direction(region, x, 2.0, ds).unwrap();
             assert!(dx > 0.9, "region {region} at x = {x}: dx {dx}");
         }
-        let path = walk(&mut split, 0, 1.0, 2.0, ds);
+        let path = walk(&mut split, R0, 1.0, 2.0, ds);
         let &(r, x, _) = path.last().unwrap();
-        assert_eq!(r, 1, "ends in region 1");
+        assert_eq!(r, R1, "ends in region 1");
         assert!((x - 9.0).abs() < 2.0 * CS, "ends at x = {x}");
     }
 
@@ -1652,11 +1677,11 @@ mod tests {
             region(rect(10., 0., 20., 10.)),
         ];
         let mut ff = build(regions, join(0, 1, 1, 3).to_vec()).unwrap();
-        let dest = ff.add_point_destination(1, 19.0, 9.0).unwrap();
-        let path = walk(&mut ff, 0, 5.0, 1.0, dest);
+        let dest = ff.add_point_destination(R1, 19.0, 9.0).unwrap();
+        let path = walk(&mut ff, R0, 5.0, 1.0, dest);
 
         let end = *path.last().unwrap();
-        assert_eq!(end.0, 1);
+        assert_eq!(end.0, R1);
         assert!(
             (end.1 - 19.0).hypot(end.2 - 9.0) <= 1.5 * CS,
             "ends at {end:?}"
@@ -1664,7 +1689,7 @@ mod tests {
         // The straight line (5,1) -> (19,9) crosses x = 10 at y = 1 + 5 * 8/14
         // = 3.86: the walk crosses the doorway there, not at its nearest
         // point y = 1.
-        let crossing = path.iter().find(|p| p.0 == 1).copied().unwrap();
+        let crossing = path.iter().find(|p| p.0 == R1).copied().unwrap();
         assert!(crossing.2 > 3.0, "crossed at y = {}", crossing.2);
         let length: f64 = path
             .windows(2)
@@ -1684,11 +1709,11 @@ mod tests {
     #[test]
     fn directions_lead_across_the_seam_instead_of_stalling() {
         let mut ff = split_corridor();
-        let dest = ff.add_point_destination(1, 19.0, 2.0).unwrap();
-        let path = walk(&mut ff, 0, 1.0, 2.0, dest);
+        let dest = ff.add_point_destination(R1, 19.0, 2.0).unwrap();
+        let path = walk(&mut ff, R0, 1.0, 2.0, dest);
         let &(r, x, y) = path.last().unwrap();
         assert!(
-            r == 1 && (x - 19.0).hypot(y - 2.0) <= 1.5 * CS,
+            r == R1 && (x - 19.0).hypot(y - 2.0) <= 1.5 * CS,
             "ends in {r} at ({x}, {y})"
         );
         // Regions only ever advance 0 -> 1, never back.
@@ -1700,11 +1725,11 @@ mod tests {
         // Destination in the LEFT region: the walk leaves region 1 through the
         // low-x side of its grid.
         let mut ff = split_corridor();
-        let dest = ff.add_point_destination(0, 1.0, 2.0).unwrap();
-        let path = walk(&mut ff, 1, 19.0, 2.0, dest);
+        let dest = ff.add_point_destination(R0, 1.0, 2.0).unwrap();
+        let path = walk(&mut ff, R1, 19.0, 2.0, dest);
         let &(r, x, y) = path.last().unwrap();
         assert!(
-            r == 0 && (x - 1.0).hypot(y - 2.0) <= 1.5 * CS,
+            r == R0 && (x - 1.0).hypot(y - 2.0) <= 1.5 * CS,
             "ends in {r} at ({x}, {y})"
         );
     }
@@ -1719,13 +1744,13 @@ mod tests {
         let east = ring(&[10., 0., 10., 10., 4., 10.]);
         let regions = vec![region(west), region(east)];
         let mut ff = build(regions, join(0, 1, 1, 2).to_vec()).unwrap();
-        let dest = ff.add_point_destination(1, 9.0, 5.0).unwrap();
+        let dest = ff.add_point_destination(R1, 9.0, 5.0).unwrap();
 
         // (1, 9) heads for the acute tip, (6.5, 2) starts right at the seam.
         for (x, y) in [(1.0, 9.0), (1.0, 1.0), (3.0, 9.8), (6.5, 2.0)] {
-            let path = walk(&mut ff, 0, x, y, dest);
+            let path = walk(&mut ff, R0, x, y, dest);
             let &(r, ex, ey) = path.last().unwrap();
-            assert_eq!(r, 1, "from ({x}, {y}): stopped at ({ex}, {ey})");
+            assert_eq!(r, R1, "from ({x}, {y}): stopped at ({ex}, {ey})");
             assert!(
                 (ex - 9.0).hypot(ey - 5.0) <= 1.5 * CS,
                 "from ({x}, {y}): ends at ({ex}, {ey})"
@@ -1737,7 +1762,7 @@ mod tests {
     fn every_seam_pair_has_a_halo_cell_on_both_sides() {
         let ff = split_corridor();
         for (s, seam) in ff.seams.iter().enumerate() {
-            let (from, to) = (&ff.regions[seam_from(&ff, s)], &ff.regions[seam.to]);
+            let (from, to) = (&ff.regions[seam_from(&ff, s)], &ff.regions[seam.to.0]);
             for &(ca, cb, _) in &seam.pairs {
                 // The neighbour's cell exists in this region's grid as an obstacle,
                 // and vice versa: that is where the halo goes.
@@ -1777,14 +1802,14 @@ mod tests {
     #[test]
     fn a_wall_thinner_than_a_cell_separates_the_rooms() {
         let mut ff = rooms_behind_a_thin_wall((3.1, 3.6)).unwrap();
-        let dest = ff.add_point_destination(0, 4.0, 1.0).unwrap();
+        let dest = ff.add_point_destination(R0, 4.0, 1.0).unwrap();
 
         // The straight line is 1.7 m, the way through the door at least 4.6 m.
-        assert!(time_at(&mut ff, 0, 2.3, 1.0, dest) > 4.5);
-        let (_, dy) = ff.direction(0, 2.3, 1.0, dest).unwrap();
+        assert!(time_at(&mut ff, R0, 2.3, 1.0, dest) > 4.5);
+        let (_, dy) = ff.direction(R0, 2.3, 1.0, dest).unwrap();
         assert!(dy > 0.5, "heads for the wall instead of the door: {dy}");
 
-        let path = walk(&mut ff, 0, 2.3, 1.0, dest);
+        let path = walk(&mut ff, R0, 2.3, 1.0, dest);
         let &(_, x, y) = path.last().unwrap();
         assert!((x - 4.0).hypot(y - 1.0) <= 1.5 * CS, "ends at ({x}, {y})");
     }
@@ -1823,12 +1848,12 @@ mod tests {
     #[test]
     fn inside_a_point_destination_cell_head_for_the_point() {
         let mut ff = split_corridor();
-        let dest = ff.add_point_destination(1, 19.0, 2.0).unwrap();
+        let dest = ff.add_point_destination(R1, 19.0, 2.0).unwrap();
         // The point's cell spans [19, 19.25) x [2, 2.25).
-        let (dx, dy) = ff.direction(1, 19.1, 2.1, dest).unwrap();
+        let (dx, dy) = ff.direction(R1, 19.1, 2.1, dest).unwrap();
         let expected = unit(-0.1, -0.1);
         assert!((dx - expected.0).abs() < 1e-12 && (dy - expected.1).abs() < 1e-12);
-        assert_eq!(ff.direction(1, 19.0, 2.0, dest).unwrap(), (0.0, 0.0));
+        assert_eq!(ff.direction(R1, 19.0, 2.0, dest).unwrap(), (0.0, 0.0));
     }
 
     /// Where the gradient vanishes outside the destination, the steepest
@@ -1867,14 +1892,14 @@ mod tests {
         let mut ff = build(vec![region(rect(0., 0., 20.25, 4.25))], vec![]).unwrap();
         let dest = ff
             .add_area_destination(&[
-                piece(0, rect(0., 0., 1., 4.25)),
-                piece(0, rect(19.25, 0., 20.25, 4.25)),
+                piece(R0, rect(0., 0., 1., 4.25)),
+                piece(R0, rect(19.25, 0., 20.25, 4.25)),
             ])
             .unwrap();
-        let (dx, dy) = ff.direction(0, 10.125, 2.125, dest).unwrap();
+        let (dx, dy) = ff.direction(R0, 10.125, 2.125, dest).unwrap();
         assert!((dx.hypot(dy) - 1.0).abs() < 1e-12, "({dx}, {dy})");
-        let ahead = time_at(&mut ff, 0, 10.125 + CS * dx, 2.125 + CS * dy, dest);
-        let here = time_at(&mut ff, 0, 10.125, 2.125, dest);
+        let ahead = time_at(&mut ff, R0, 10.125 + CS * dx, 2.125 + CS * dy, dest);
+        let here = time_at(&mut ff, R0, 10.125, 2.125, dest);
         assert!(ahead < here, "leads uphill: {ahead} >= {here}");
     }
 
@@ -1884,7 +1909,7 @@ mod tests {
         settings: &FieldSettings,
         pillar: [f64; 4],
         exit: Ring,
-    ) -> (MultiRegionFloorfield, usize) {
+    ) -> (MultiRegionFloorfield, DestinationId) {
         let [x0, y0, x1, y1] = pillar;
         let mut room = region(rect(0., 0., 10., 10.));
         room.holes.push(ring(&[x0, y0, x0, y1, x1, y1, x1, y0]));
@@ -1893,16 +1918,16 @@ mod tests {
             seams: vec![],
         };
         let mut ff = MultiRegionFloorfield::new(&graph, settings).unwrap();
-        let dest = ff.add_area_destination(&[piece(0, exit)]).unwrap();
+        let dest = ff.add_area_destination(&[piece(R0, exit)]).unwrap();
         (ff, dest)
     }
 
     /// Walking from (x, y) ends in the destination.
-    fn assert_arrives(ff: &mut MultiRegionFloorfield, x: f64, y: f64, dest: usize) {
-        let path = walk(ff, 0, x, y, dest);
+    fn assert_arrives(ff: &mut MultiRegionFloorfield, x: f64, y: f64, dest: DestinationId) {
+        let path = walk(ff, R0, x, y, dest);
         let &(_, ex, ey) = path.last().unwrap();
         assert_eq!(
-            time_at(ff, 0, ex, ey, dest),
+            time_at(ff, R0, ex, ey, dest),
             0.0,
             "from ({x}, {y}): stops at ({ex}, {ey}) after {} steps",
             path.len()
@@ -1951,8 +1976,8 @@ mod tests {
             room_with_a_pillar(&narrow_band, [4., 4., 6., 6.], rect(9., 4., 10., 6.));
         for x in [3.6, 3.6085, 3.8] {
             for off in [0.002, 0.005, 0.0085, 0.01] {
-                let (_, up) = ff.direction(0, x, 5.0 + off, dest).unwrap();
-                let (_, down) = ff.direction(0, x, 5.0 - off, dest).unwrap();
+                let (_, up) = ff.direction(R0, x, 5.0 + off, dest).unwrap();
+                let (_, down) = ff.direction(R0, x, 5.0 - off, dest).unwrap();
                 assert!(up > 0.0 && down < 0.0, "x {x}, off {off}: {up} / {down}");
             }
         }
@@ -1968,20 +1993,20 @@ mod tests {
                 [4., axis - 1., 6., axis + 1.],
                 rect(9., axis - 1., 10., axis + 1.),
             );
-            assert_directions_match_direction(&mut ff, 0, dest);
+            assert_directions_match_direction(&mut ff, R0, dest);
         }
     }
 
     #[test]
     fn directions_follow_the_destination_they_are_asked_for() {
         let mut ff = split_corridor();
-        let left = ff.add_point_destination(0, 1.0, 2.0).unwrap();
-        let right = ff.add_point_destination(1, 19.0, 2.0).unwrap();
+        let left = ff.add_point_destination(R0, 1.0, 2.0).unwrap();
+        let right = ff.add_point_destination(R1, 19.0, 2.0).unwrap();
         assert_ne!(left, right);
         // Ask in either order, repeatedly: each id keeps its own field.
         for _ in 0..2 {
-            let (rx, _) = ff.direction(0, 5.0, 2.0, right).unwrap();
-            let (lx, _) = ff.direction(0, 5.0, 2.0, left).unwrap();
+            let (rx, _) = ff.direction(R0, 5.0, 2.0, right).unwrap();
+            let (lx, _) = ff.direction(R0, 5.0, 2.0, left).unwrap();
             assert!(rx > 0.0, "towards the right end, got x = {rx}");
             assert!(lx < 0.0, "towards the left end, got x = {lx}");
         }
@@ -1991,32 +2016,32 @@ mod tests {
     fn registered_destinations_can_be_checked() {
         let mut ff = split_corridor();
         assert_eq!(ff.destination_count(), 0);
-        assert!(!ff.has_destination(0));
-        let a = ff.add_point_destination(0, 1.0, 2.0).unwrap();
+        assert!(!ff.has_destination(DestinationId(0)));
+        let a = ff.add_point_destination(R0, 1.0, 2.0).unwrap();
         let b = ff
-            .add_area_destination(&[piece(1, rect(18., 1., 19., 3.))])
+            .add_area_destination(&[piece(R1, rect(18., 1., 19., 3.))])
             .unwrap();
-        assert_eq!((a, b), (0, 1));
+        assert_eq!((a, b), (DestinationId(0), DestinationId(1)));
         assert!(ff.has_destination(a) && ff.has_destination(b));
-        assert!(!ff.has_destination(2));
+        assert!(!ff.has_destination(DestinationId(2)));
         assert_eq!(ff.destination_count(), 2);
         // A failed registration adds nothing.
-        assert!(ff.add_point_destination(0, 50., 50.).is_err());
+        assert!(ff.add_point_destination(R0, 50., 50.).is_err());
         assert!(ff.add_area_destination(&[]).is_err());
         let invalid = |r| matches!(r, Err(MultiRegionError::InvalidInput(_)));
         assert!(invalid(
-            ff.add_area_destination(&[piece(0, ring(&[1., 1., 2., 2.]))])
+            ff.add_area_destination(&[piece(R0, ring(&[1., 1., 2., 2.]))])
         ));
         let nan = ring(&[1., 1., 2., 1., f64::NAN, 2.]);
-        assert!(invalid(ff.add_area_destination(&[piece(0, nan)])));
+        assert!(invalid(ff.add_area_destination(&[piece(R0, nan)])));
         assert_eq!(
-            ff.add_area_destination(&[piece(5, rect(1., 1., 2., 2.))]),
-            Err(MultiRegionError::UnknownRegion(5))
+            ff.add_area_destination(&[piece(RegionId(5), rect(1., 1., 2., 2.))]),
+            Err(MultiRegionError::UnknownRegion(RegionId(5)))
         );
-        assert!(!ff.has_destination(2));
+        assert!(!ff.has_destination(DestinationId(2)));
         assert_eq!(
-            ff.direction(0, 5.0, 2.0, 2),
-            Err(MultiRegionError::UnknownDestination(2))
+            ff.direction(R0, 5.0, 2.0, DestinationId(2)),
+            Err(MultiRegionError::UnknownDestination(DestinationId(2)))
         );
     }
 
@@ -2026,23 +2051,23 @@ mod tests {
         let mut ff = split_corridor();
         let dest = ff
             .add_area_destination(&[
-                piece(0, rect(8., 0., 10., 4.)),
-                piece(1, rect(10., 0., 12., 4.)),
+                piece(R0, rect(8., 0., 10., 4.)),
+                piece(R1, rect(10., 0., 12., 4.)),
             ])
             .unwrap();
-        assert_eq!(time_at(&mut ff, 0, 9.0, 2.0, dest), 0.0);
-        assert_eq!(time_at(&mut ff, 1, 11.0, 2.0, dest), 0.0);
+        assert_eq!(time_at(&mut ff, R0, 9.0, 2.0, dest), 0.0);
+        assert_eq!(time_at(&mut ff, R1, 11.0, 2.0, dest), 0.0);
         // Both ends walk to their own side of the strip, about 7 m.
-        let from_left = time_at(&mut ff, 0, 1.0, 2.0, dest);
-        let from_right = time_at(&mut ff, 1, 19.0, 2.0, dest);
+        let from_left = time_at(&mut ff, R0, 1.0, 2.0, dest);
+        let from_right = time_at(&mut ff, R1, 19.0, 2.0, dest);
         for t in [from_left, from_right] {
             assert!((t - 7.0).abs() < 1.0, "t = {t:.2}");
         }
         // The walk from the right end stops at the strip without crossing it.
-        let path = walk(&mut ff, 1, 19.0, 2.0, dest);
+        let path = walk(&mut ff, R1, 19.0, 2.0, dest);
         let &(r, x, _) = path.last().unwrap();
         assert!(
-            r == 1 && (11.5..=12.5).contains(&x),
+            r == R1 && (11.5..=12.5).contains(&x),
             "ended in {r} at x = {x}"
         );
     }
@@ -2053,17 +2078,17 @@ mod tests {
         let mut ff = split_corridor();
         let dest = ff
             .add_area_destination(&[
-                piece(0, rect(0., 0., 1., 4.)),
-                piece(1, rect(19., 0., 20., 4.)),
+                piece(R0, rect(0., 0., 1., 4.)),
+                piece(R1, rect(19., 0., 20., 4.)),
             ])
             .unwrap();
-        let (x_west, _) = ff.direction(0, 4.0, 2.0, dest).unwrap();
-        let (x_east, _) = ff.direction(1, 16.0, 2.0, dest).unwrap();
+        let (x_west, _) = ff.direction(R0, 4.0, 2.0, dest).unwrap();
+        let (x_east, _) = ff.direction(R1, 16.0, 2.0, dest).unwrap();
         assert!(x_west < 0.0, "x = {x_west}");
         assert!(x_east > 0.0, "x = {x_east}");
         // Inside either exit: the zero vector.
-        assert_eq!(ff.direction(1, 19.5, 2.0, dest).unwrap(), (0.0, 0.0));
-        assert_eq!(ff.direction(0, 0.5, 3.9, dest).unwrap(), (0.0, 0.0));
+        assert_eq!(ff.direction(R1, 19.5, 2.0, dest).unwrap(), (0.0, 0.0));
+        assert_eq!(ff.direction(R0, 0.5, 3.9, dest).unwrap(), (0.0, 0.0));
     }
 
     /// Upper floor F (0) with stairs S1 (1, left) and S2 (2, right) down to
@@ -2089,15 +2114,15 @@ mod tests {
         ]
         .concat();
         let mut ff = build(regions, seams).unwrap();
-        let dest = ff.add_point_destination(3, 12.0, 11.0).unwrap();
+        let dest = ff.add_point_destination(R3, 12.0, 11.0).unwrap();
 
-        for (x, stairs) in [(1.0, 1), (19.0, 2)] {
-            let path = walk(&mut ff, 0, x, 2.0, dest);
-            let taken = path.iter().map(|p| p.0).find(|&r| r == 1 || r == 2);
+        for (x, stairs) in [(1.0, R1), (19.0, R2)] {
+            let path = walk(&mut ff, R0, x, 2.0, dest);
+            let taken = path.iter().map(|p| p.0).find(|&r| r == R1 || r == R2);
             assert_eq!(taken, Some(stairs), "from x = {x}");
             let &(r, ex, ey) = path.last().unwrap();
             assert!(
-                r == 3 && (ex - 12.0).hypot(ey - 11.0) <= 1.5 * CS,
+                r == R3 && (ex - 12.0).hypot(ey - 11.0) <= 1.5 * CS,
                 "from x = {x}: ends in {r} at ({ex:.2}, {ey:.2})"
             );
         }
@@ -2112,8 +2137,8 @@ mod tests {
         ];
         let seams = [join(0, 1, 1, 3), join(1, 1, 2, 3)].concat();
         let mut ff = build(regions, seams).unwrap();
-        let dest = ff.add_point_destination(2, 14.0, 2.0).unwrap();
-        let t = time_at(&mut ff, 0, 1.0, 2.0, dest);
+        let dest = ff.add_point_destination(R2, 14.0, 2.0).unwrap();
+        let t = time_at(&mut ff, R0, 1.0, 2.0, dest);
         assert!((t - 13.0).abs() < 1.0, "t = {t:.2}");
     }
 
@@ -2170,16 +2195,16 @@ mod tests {
 
         let mut ff = MultiRegionFloorfield::new(&graph, &settings(CS, 0.5)).unwrap();
         assert_eq!(
-            ff.add_point_destination(3, 1., 1.),
-            Err(MultiRegionError::UnknownRegion(3))
+            ff.add_point_destination(R3, 1., 1.),
+            Err(MultiRegionError::UnknownRegion(RegionId(3)))
         );
         assert!(matches!(
-            ff.add_point_destination(0, 50., 50.),
+            ff.add_point_destination(R0, 50., 50.),
             Err(MultiRegionError::NotRoutable { .. })
         ));
         assert_eq!(
-            ff.travel_times(0, 7),
-            Err(MultiRegionError::UnknownDestination(7))
+            ff.travel_times(R0, DestinationId(7)),
+            Err(MultiRegionError::UnknownDestination(DestinationId(7)))
         );
     }
 
@@ -2195,8 +2220,8 @@ mod tests {
 
         let time = |cell_size| {
             let mut ff = field(&graph, cell_size).unwrap();
-            let dest = ff.add_point_destination(1, 19.0, 9.0).unwrap();
-            time_at(&mut ff, 0, 5.0, 1.0, dest)
+            let dest = ff.add_point_destination(R1, 19.0, 9.0).unwrap();
+            time_at(&mut ff, R0, 5.0, 1.0, dest)
         };
         // Same graph, two resolutions: both reach across the seam, and agree
         // to within the coarser grid's error.
@@ -2215,10 +2240,10 @@ mod tests {
     fn direction_is_continuous_across_a_cell_border() {
         let mut ff = build(vec![region(rect(0., 0., 20., 1.))], vec![]).unwrap();
         let dest = ff
-            .add_area_destination(&[piece(0, rect(18., 0., 19., 1.))])
+            .add_area_destination(&[piece(R0, rect(18., 0., 19., 1.))])
             .unwrap();
         for y in [0.5 - 1e-9, 0.5, 0.5 + 1e-9] {
-            let (dx, dy) = ff.direction(0, 5.1, y, dest).unwrap();
+            let (dx, dy) = ff.direction(R0, 5.1, y, dest).unwrap();
             assert!(dx > 0.99 && dy.abs() < 1e-6, "y = {y}: ({dx}, {dy})");
         }
     }
@@ -2227,8 +2252,8 @@ mod tests {
     /// and is NaN where the travel time is not finite.
     fn assert_directions_match_direction(
         ff: &mut MultiRegionFloorfield,
-        region: usize,
-        dest: usize,
+        region: RegionId,
+        dest: DestinationId,
     ) {
         let tt = ff.travel_times(region, dest).unwrap();
         let dirs = ff.directions(region, dest).unwrap();
@@ -2257,13 +2282,13 @@ mod tests {
         let mut ff = split_corridor();
         let area = ff
             .add_area_destination(&[
-                piece(0, rect(1., 1., 2., 3.)),
-                piece(1, rect(18., 1., 19., 3.)),
+                piece(R0, rect(1., 1., 2., 3.)),
+                piece(R1, rect(18., 1., 19., 3.)),
             ])
             .unwrap();
-        let point = ff.add_point_destination(1, 15.1, 2.2).unwrap();
+        let point = ff.add_point_destination(R1, 15.1, 2.2).unwrap();
         for dest in [area, point] {
-            for region in 0..ff.region_count() {
+            for region in [R0, R1] {
                 assert_directions_match_direction(&mut ff, region, dest);
             }
         }
@@ -2275,7 +2300,7 @@ mod tests {
     /// `f(x, y, speed)` at its centre.
     fn mapped_default(
         ff: &MultiRegionFloorfield,
-        region: usize,
+        region: RegionId,
         f: impl Fn(f64, f64, f32) -> f32,
     ) -> Vec<f32> {
         let grid = *ff.grid(region).unwrap();
@@ -2288,9 +2313,9 @@ mod tests {
             .collect()
     }
 
-    fn all_travel_times(ff: &mut MultiRegionFloorfield, dest: usize) -> Vec<Vec<f32>> {
+    fn all_travel_times(ff: &mut MultiRegionFloorfield, dest: DestinationId) -> Vec<Vec<f32>> {
         (0..ff.region_count())
-            .map(|r| ff.travel_times(r, dest).unwrap())
+            .map(|r| ff.travel_times(RegionId(r), dest).unwrap())
             .collect()
     }
 
@@ -2312,7 +2337,7 @@ mod tests {
     #[test]
     fn walkable_cells_are_those_with_a_default_speed() {
         let ff = split_corridor();
-        for r in 0..2 {
+        for r in [R0, R1] {
             let walkable = ff.walkable(r).unwrap();
             let speed = ff.default_speed(r).unwrap();
             assert_eq!(walkable.len(), ff.grid(r).unwrap().cell_count());
@@ -2328,13 +2353,16 @@ mod tests {
     #[test]
     fn setting_the_default_speed_it_has_changes_nothing() {
         let mut ff = split_corridor();
-        let dest = ff.add_point_destination(1, 19.0, 2.0).unwrap();
+        let dest = ff.add_point_destination(R1, 19.0, 2.0).unwrap();
         let before = all_travel_times(&mut ff, dest);
-        for r in 0..2 {
+        for r in [R0, R1] {
             let same = ff.default_speed(r).unwrap().to_vec();
             ff.set_default_speed(r, &same).unwrap();
         }
-        assert!(ff.destinations[dest].solution.is_none(), "not invalidated");
+        assert!(
+            ff.destinations[dest.0].solution.is_none(),
+            "not invalidated"
+        );
         assert_fields_close(&before, &all_travel_times(&mut ff, dest), 1.0);
     }
 
@@ -2342,9 +2370,9 @@ mod tests {
     fn scaling_the_speed_scales_travel_times_also_across_seams() {
         for factor in [0.5, 2.0] {
             let mut ff = split_corridor();
-            let dest = ff.add_point_destination(1, 19.0, 2.0).unwrap();
+            let dest = ff.add_point_destination(R1, 19.0, 2.0).unwrap();
             let before = all_travel_times(&mut ff, dest);
-            for r in 0..2 {
+            for r in [R0, R1] {
                 let scaled = mapped_default(&ff, r, |_, _, v| v * factor);
                 ff.set_default_speed(r, &scaled).unwrap();
             }
@@ -2355,20 +2383,20 @@ mod tests {
     #[test]
     fn speed_override_applies_to_its_destination_only() {
         let mut ff = split_corridor();
-        let slowed = ff.add_point_destination(1, 19.0, 2.0).unwrap();
-        let other = ff.add_point_destination(1, 19.0, 2.0).unwrap();
+        let slowed = ff.add_point_destination(R1, 19.0, 2.0).unwrap();
+        let other = ff.add_point_destination(R1, 19.0, 2.0).unwrap();
         let before = all_travel_times(&mut ff, slowed);
         all_travel_times(&mut ff, other);
 
-        let half = mapped_default(&ff, 0, |_, _, v| 0.5 * v);
-        ff.set_speed_override(0, slowed, &half).unwrap();
-        assert!(ff.has_speed_override(0, slowed).unwrap());
-        assert!(!ff.has_speed_override(1, slowed).unwrap());
-        assert!(!ff.has_speed_override(0, other).unwrap());
-        assert_eq!(ff.speed(0, slowed).unwrap(), &half[..]);
-        assert_eq!(ff.speed(0, other).unwrap(), ff.default_speed(0).unwrap());
+        let half = mapped_default(&ff, R0, |_, _, v| 0.5 * v);
+        ff.set_speed_override(R0, slowed, &half).unwrap();
+        assert!(ff.has_speed_override(R0, slowed).unwrap());
+        assert!(!ff.has_speed_override(R1, slowed).unwrap());
+        assert!(!ff.has_speed_override(R0, other).unwrap());
+        assert_eq!(ff.speed(R0, slowed).unwrap(), &half[..]);
+        assert_eq!(ff.speed(R0, other).unwrap(), ff.default_speed(R0).unwrap());
         assert!(
-            ff.destinations[other].solution.is_some(),
+            ff.destinations[other.0].solution.is_some(),
             "other was invalidated"
         );
 
@@ -2379,22 +2407,22 @@ mod tests {
         assert!(t0(&after) > t0(&before));
         assert_fields_close(&before, &all_travel_times(&mut ff, other), 1.0);
 
-        ff.clear_speed_override(0, slowed).unwrap();
-        assert!(!ff.has_speed_override(0, slowed).unwrap());
+        ff.clear_speed_override(R0, slowed).unwrap();
+        assert!(!ff.has_speed_override(R0, slowed).unwrap());
         assert_fields_close(&before, &all_travel_times(&mut ff, slowed), 1.0);
     }
 
     #[test]
     fn default_speed_does_not_reach_an_overridden_region() {
         let mut ff = whole_corridor();
-        let dest = ff.add_point_destination(0, 19.0, 2.0).unwrap();
-        let own = ff.default_speed(0).unwrap().to_vec();
-        ff.set_speed_override(0, dest, &own).unwrap();
+        let dest = ff.add_point_destination(R0, 19.0, 2.0).unwrap();
+        let own = ff.default_speed(R0).unwrap().to_vec();
+        ff.set_speed_override(R0, dest, &own).unwrap();
         let before = all_travel_times(&mut ff, dest);
 
-        let half = mapped_default(&ff, 0, |_, _, v| 0.5 * v);
-        ff.set_default_speed(0, &half).unwrap();
-        assert!(ff.destinations[dest].solution.is_some(), "invalidated");
+        let half = mapped_default(&ff, R0, |_, _, v| 0.5 * v);
+        ff.set_default_speed(R0, &half).unwrap();
+        assert!(ff.destinations[dest.0].solution.is_some(), "invalidated");
         assert_fields_close(&before, &all_travel_times(&mut ff, dest), 1.0);
     }
 
@@ -2404,23 +2432,23 @@ mod tests {
         let mut ff = whole_corridor();
         let exits = ff
             .add_area_destination(&[
-                piece(0, rect(0., 0., 1., 4.)),
-                piece(0, rect(19., 0., 20., 4.)),
+                piece(R0, rect(0., 0., 1., 4.)),
+                piece(R0, rect(19., 0., 20., 4.)),
             ])
             .unwrap();
-        let (dx, _) = ff.direction(0, 9.0, 2.0, exits).unwrap();
+        let (dx, _) = ff.direction(R0, 9.0, 2.0, exits).unwrap();
         assert!(dx < -0.9, "heads left without smoke, dx {dx}");
 
         // Smoke on the left half slows to a tenth, but not below the minimum.
         let smoke = mapped_default(
             &ff,
-            0,
+            R0,
             |x, _, v| {
                 if x < 9.5 { (0.1 * v).max(MIN_SPEED) } else { v }
             },
         );
-        ff.set_speed_override(0, exits, &smoke).unwrap();
-        let (dx, _) = ff.direction(0, 9.0, 2.0, exits).unwrap();
+        ff.set_speed_override(R0, exits, &smoke).unwrap();
+        let (dx, _) = ff.direction(R0, 9.0, 2.0, exits).unwrap();
         assert!(dx > 0.9, "heads right through clear air, dx {dx}");
     }
 
@@ -2428,31 +2456,31 @@ mod tests {
     fn the_slowest_allowed_speed_still_routes() {
         // Across seams too: their crossing times use the same speeds.
         let mut ff = split_corridor();
-        let dest = ff.add_point_destination(1, 19.0, 2.0).unwrap();
-        for r in 0..2 {
+        let dest = ff.add_point_destination(R1, 19.0, 2.0).unwrap();
+        for r in [R0, R1] {
             let slowest = vec![MIN_SPEED; ff.grid(r).unwrap().cell_count()];
             ff.set_speed_override(r, dest, &slowest).unwrap();
         }
-        for r in 0..2 {
+        for r in [R0, R1] {
             let walkable = ff.walkable(r).unwrap().to_vec();
             let tt = ff.travel_times(r, dest).unwrap();
             for (&w, t) in walkable.iter().zip(&tt) {
                 assert_eq!(w, t.is_finite(), "walkable {w}, travel time {t}");
             }
         }
-        let (dx, _) = ff.direction(0, 1.0, 2.0, dest).unwrap();
+        let (dx, _) = ff.direction(R0, 1.0, 2.0, dest).unwrap();
         assert!(dx > 0.9, "dx {dx}");
     }
 
     #[test]
     fn values_off_walkable_cells_are_ignored() {
         let mut ff = whole_corridor();
-        let dest = ff.add_point_destination(0, 19.0, 2.0).unwrap();
-        let ones = vec![1.0; ff.grid(0).unwrap().cell_count()];
-        ff.set_default_speed(0, &ones).unwrap();
-        ff.set_speed_override(0, dest, &ones).unwrap();
-        let walkable = ff.walkable(0).unwrap().to_vec();
-        for speed in [ff.default_speed(0).unwrap(), ff.speed(0, dest).unwrap()] {
+        let dest = ff.add_point_destination(R0, 19.0, 2.0).unwrap();
+        let ones = vec![1.0; ff.grid(R0).unwrap().cell_count()];
+        ff.set_default_speed(R0, &ones).unwrap();
+        ff.set_speed_override(R0, dest, &ones).unwrap();
+        let walkable = ff.walkable(R0).unwrap().to_vec();
+        for speed in [ff.default_speed(R0).unwrap(), ff.speed(R0, dest).unwrap()] {
             for (&w, &v) in walkable.iter().zip(speed) {
                 assert_eq!(v, if w { 1.0 } else { 0.0 });
             }
@@ -2462,14 +2490,14 @@ mod tests {
     #[test]
     fn invalid_speed_fields_are_rejected() {
         let mut ff = whole_corridor();
-        let dest = ff.add_point_destination(0, 19.0, 2.0).unwrap();
-        let n = ff.grid(0).unwrap().cell_count();
-        let walkable_cell = ff.walkable(0).unwrap().iter().position(|&w| w).unwrap();
-        let before = ff.default_speed(0).unwrap().to_vec();
+        let dest = ff.add_point_destination(R0, 19.0, 2.0).unwrap();
+        let n = ff.grid(R0).unwrap().cell_count();
+        let walkable_cell = ff.walkable(R0).unwrap().iter().position(|&w| w).unwrap();
+        let before = ff.default_speed(R0).unwrap().to_vec();
 
         let invalid = |r: Result<()>| matches!(r, Err(MultiRegionError::InvalidInput(_)));
-        assert!(invalid(ff.set_default_speed(0, &vec![1.0; n - 1])));
-        assert!(invalid(ff.set_speed_override(0, dest, &vec![1.0; n + 1])));
+        assert!(invalid(ff.set_default_speed(R0, &vec![1.0; n - 1])));
+        assert!(invalid(ff.set_speed_override(R0, dest, &vec![1.0; n + 1])));
         // Tiny speeds would make travel times overflow to infinity.
         for bad in [
             0.0,
@@ -2481,32 +2509,32 @@ mod tests {
         ] {
             let mut values = vec![1.0; n];
             values[walkable_cell] = bad;
-            assert!(invalid(ff.set_default_speed(0, &values)), "accepted {bad}");
+            assert!(invalid(ff.set_default_speed(R0, &values)), "accepted {bad}");
             assert!(
-                invalid(ff.set_speed_override(0, dest, &values)),
+                invalid(ff.set_speed_override(R0, dest, &values)),
                 "accepted {bad}"
             );
         }
         // Nothing was changed by the rejected calls.
-        assert_eq!(ff.default_speed(0).unwrap(), &before[..]);
-        assert!(!ff.has_speed_override(0, dest).unwrap());
+        assert_eq!(ff.default_speed(R0).unwrap(), &before[..]);
+        assert!(!ff.has_speed_override(R0, dest).unwrap());
 
         let ones = vec![1.0; n];
         assert_eq!(
-            ff.set_default_speed(1, &ones),
-            Err(MultiRegionError::UnknownRegion(1))
+            ff.set_default_speed(R1, &ones),
+            Err(MultiRegionError::UnknownRegion(RegionId(1)))
         );
         assert_eq!(
-            ff.set_speed_override(0, 3, &ones),
-            Err(MultiRegionError::UnknownDestination(3))
+            ff.set_speed_override(R0, DestinationId(3), &ones),
+            Err(MultiRegionError::UnknownDestination(DestinationId(3)))
         );
         assert_eq!(
-            ff.clear_speed_override(1, dest),
-            Err(MultiRegionError::UnknownRegion(1))
+            ff.clear_speed_override(R1, dest),
+            Err(MultiRegionError::UnknownRegion(RegionId(1)))
         );
         assert_eq!(
-            ff.speed(0, 3).err(),
-            Some(MultiRegionError::UnknownDestination(3))
+            ff.speed(R0, DestinationId(3)).err(),
+            Some(MultiRegionError::UnknownDestination(DestinationId(3)))
         );
     }
 }

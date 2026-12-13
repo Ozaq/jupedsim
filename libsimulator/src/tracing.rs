@@ -51,9 +51,9 @@ static LAST_SESSION_ID: AtomicU64 = AtomicU64::new(0);
 static EPOCH: OnceLock<Instant> = OnceLock::new();
 
 /// What a thread knows about its place in the current session.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Local {
-    /// The session `thread` and `depth` belong to; 0 for none.
+    /// The session `thread` and `depth` belong to.
     session: u64,
     thread: u32,
     /// Number of events begun and not yet ended.
@@ -61,18 +61,18 @@ struct Local {
 }
 
 thread_local! {
-    static LOCAL: Cell<Local> = const { Cell::new(Local { session: 0, thread: 0, depth: 0 }) };
+    /// `None` until the thread records its first event.
+    static LOCAL: Cell<Option<Local>> = const { Cell::new(None) };
 }
 
 struct Session {
     id: u64,
     /// Number of threads that recorded events; they are numbered in order.
     thread_count: u32,
-    /// Where the trace is streamed to while the session runs. `None` once writing failed.
+    /// Where the trace is streamed to while the session runs. `None` once writing failed: the trace
+    /// is incomplete then and cannot be saved.
     writer: Option<BufWriter<File>>,
     temp_path: PathBuf,
-    /// Writing failed at some point: the trace is incomplete and cannot be saved.
-    failed: bool,
     /// A failure not reported yet; reported once, outside of the lock.
     unreported_failure: bool,
     /// Holds one packet at a time.
@@ -102,17 +102,13 @@ fn make_temp_trace_path(id: u64) -> PathBuf {
 impl Session {
     fn new(id: u64) -> Self {
         let temp_path = make_temp_trace_path(id);
-        let (writer, failed) = match File::create(&temp_path) {
-            Ok(file) => (Some(BufWriter::new(file)), false),
-            Err(_) => (None, true),
-        };
+        let writer = File::create(&temp_path).ok().map(BufWriter::new);
         let mut session = Self {
             id,
             thread_count: 0,
+            unreported_failure: writer.is_none(),
             writer,
             temp_path,
-            failed,
-            unreported_failure: failed,
             scratch: Vec::new(),
         };
         encode_process_descriptor(&mut session.scratch, track_uuid(id, 0));
@@ -127,7 +123,6 @@ impl Session {
             && writer.write_all(&self.scratch).is_err()
         {
             self.writer = None;
-            self.failed = true;
             self.unreported_failure = true;
         }
         self.scratch.clear();
@@ -140,8 +135,9 @@ impl Session {
 
     /// The state of the calling thread in this session; registers it if it is new to it.
     fn local(&mut self) -> Local {
-        let local = LOCAL.get();
-        if local.session == self.id {
+        if let Some(local) = LOCAL.get()
+            && local.session == self.id
+        {
             return local;
         }
         let thread = self.thread_count;
@@ -182,12 +178,9 @@ impl Session {
 
     /// Closes the file; whether everything arrived in it.
     fn finish(&mut self) -> bool {
-        if let Some(writer) = self.writer.take()
-            && writer.into_inner().is_err()
-        {
-            self.failed = true;
-        }
-        !self.failed
+        self.writer
+            .take()
+            .is_some_and(|writer| writer.into_inner().is_ok())
     }
 }
 
@@ -268,7 +261,7 @@ fn begin(category: Category, name: &str) -> Option<u64> {
     let mut local = session.local();
     session.record_begin(local.thread, category, name);
     local.depth += 1;
-    LOCAL.set(local);
+    LOCAL.set(Some(local));
     let id = session.id;
     let failure = session.take_failure();
     drop(guard);
@@ -289,14 +282,16 @@ fn end(only_session: Option<u64>) {
     if only_session.is_some_and(|id| id != session.id) {
         return;
     }
-    let mut local = LOCAL.get();
     // Nothing to end that began in this session.
+    let Some(mut local) = LOCAL.get() else {
+        return;
+    };
     if local.session != session.id || local.depth == 0 {
         return;
     }
     session.record_end(local.thread);
     local.depth -= 1;
-    LOCAL.set(local);
+    LOCAL.set(Some(local));
     let failure = session.take_failure();
     drop(guard);
     report_failure(failure);

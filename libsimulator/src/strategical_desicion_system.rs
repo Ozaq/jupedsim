@@ -11,6 +11,7 @@ use crate::{
     records::{ReachedTarget, RemovalRecord, TargetReachedRecord},
     route::{Route, RouteId},
     routing_target::{RoutingTarget, came_close_to_target},
+    stage::StageId,
     stage_manager::StageManager,
 };
 
@@ -31,32 +32,29 @@ pub fn record_reached(
         if agent.target_reached {
             continue;
         }
-        let target = if agent.route_id == RouteId::INVALID {
-            let RoutingTarget::Location(target) = agent.current_target else {
-                return Err(Error::Internal(format!(
-                    "Agent {} has neither a route nor a location to go to.",
-                    agent.id
-                )));
-            };
-            let from = previous.location(agent.id).unwrap_or(agent.location);
-            if !came_close_to_target(&from, &agent.location, &target) {
-                continue;
+        let target = match agent.current_target {
+            RoutingTarget::Location(target) => {
+                let from = previous.location(agent.id).unwrap_or(agent.location);
+                if !came_close_to_target(&from, &agent.location, &target) {
+                    continue;
+                }
+                ReachedTarget::Location(target)
             }
-            ReachedTarget::Location(target)
-        } else {
-            let stage = stage_manager.stage(agent.stage_id)?;
-            if !stage.is_reached_by(engine, agent)? {
-                continue;
+            RoutingTarget::Stage { stage_id, .. } => {
+                let stage = stage_manager.stage(stage_id)?;
+                if !stage.is_reached_by(engine, agent)? {
+                    continue;
+                }
+                if stage.is_exit() {
+                    agent.leaving = true;
+                    leaving.push(RemovalRecord {
+                        agent_id: agent.id,
+                        exit: Some(stage_id),
+                        time,
+                    });
+                }
+                ReachedTarget::Stage(stage_id)
             }
-            if stage.is_exit() {
-                agent.leaving = true;
-                leaving.push(RemovalRecord {
-                    agent_id: agent.id,
-                    exit: Some(stage.id),
-                    time,
-                });
-            }
-            ReachedTarget::Stage(stage.id)
         };
         agent.target_reached = true;
         reached.push(TargetReachedRecord {
@@ -77,19 +75,42 @@ pub fn run(
     stage_manager: &mut StageManager,
 ) -> Result<()> {
     for agent in agents {
-        if !agent.target_reached || agent.leaving || agent.route_id == RouteId::INVALID {
+        if !agent.target_reached || agent.leaving {
             continue;
         }
-        let route = routes
-            .get_mut(&agent.route_id)
-            .ok_or_else(|| Error::NotFound(format!("Unknown route id {}.", agent.route_id)))?;
-        let Some(next) = route.next_stage(agent.stage_id, stage_manager)? else {
+        let RoutingTarget::Stage {
+            route_id, stage_id, ..
+        } = agent.current_target
+        else {
             continue;
         };
-        stage_manager.migrate_agent(agent.stage_id, next)?;
-        agent.stage_id = next;
-        agent.current_target = RoutingTarget::Destination(stage_manager.stage(next)?.destination);
-        agent.target_reached = false;
+        let route = routes
+            .get_mut(&route_id)
+            .ok_or_else(|| Error::NotFound(format!("Unknown route id {route_id}.")))?;
+        if let Some(next) = route.next_stage(stage_id, stage_manager)? {
+            follow(agent, route_id, next, stage_manager)?;
+        }
     }
+    Ok(())
+}
+
+/// Lets `agent` follow `route_id` from `stage_id` on.
+pub fn follow(
+    agent: &mut GenericAgent,
+    route_id: RouteId,
+    stage_id: StageId,
+    stage_manager: &mut StageManager,
+) -> Result<()> {
+    let destination = stage_manager.stage(stage_id)?.destination;
+    match agent.stage_id() {
+        Some(previous) => stage_manager.migrate_agent(previous, stage_id)?,
+        None => stage_manager.handle_new_agent(stage_id)?,
+    }
+    agent.current_target = RoutingTarget::Stage {
+        route_id,
+        stage_id,
+        destination,
+    };
+    agent.target_reached = false;
     Ok(())
 }

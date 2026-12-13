@@ -7,7 +7,7 @@
 //! exists for a graph that passed.
 
 use crate::multi_region::MultiRegionError;
-use crate::{Point2d, Region, RegionGraph, Ring, Seam};
+use crate::{Point2d, Region, RegionGraph, RegionId, Ring, RingEdge};
 use std::collections::HashSet;
 
 type Result<T> = std::result::Result<T, MultiRegionError>;
@@ -16,17 +16,18 @@ type Result<T> = std::result::Result<T, MultiRegionError>;
 /// `a` to `b` with `from` on its left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DirectedSeam {
-    pub from: usize,
-    pub to: usize,
+    pub from: RegionId,
+    pub to: RegionId,
     pub a: [f64; 2],
     pub b: [f64; 2],
 }
 
-/// Check a graph: at least one region; every ring at least 3 finite points;
-/// every seam between two existing, distinct regions, through an existing
-/// edge of non-zero length; every seam given in both directions, and only
-/// once.
-pub(crate) fn validate_graph(graph: &RegionGraph) -> Result<()> {
+/// Check a graph and give its seams with their segments, in input order.
+/// There has to be at least one region; every ring needs at least 3 finite
+/// points; every seam has to lie between two existing, distinct regions,
+/// through an existing edge of non-zero length, and has to be given in both
+/// directions, and only once.
+pub(crate) fn checked_seams(graph: &RegionGraph) -> Result<Vec<DirectedSeam>> {
     let invalid = |msg: String| Err(MultiRegionError::InvalidInput(msg));
     if graph.regions.is_empty() {
         return invalid("the region graph has no regions".into());
@@ -37,30 +38,37 @@ pub(crate) fn validate_graph(graph: &RegionGraph) -> Result<()> {
     }
 
     let n = graph.regions.len();
+    let mut seams = Vec::with_capacity(graph.seams.len());
     let mut directed = HashSet::new();
     for (k, seam) in graph.seams.iter().enumerate() {
         let (from, to) = (seam.from, seam.to);
-        if from >= n || to >= n {
+        if from.0 >= n || to.0 >= n {
             return invalid(format!("seam {k} ({from} -> {to}): unknown region"));
         }
         if from == to {
             return invalid(format!("seam {k} joins region {from} to itself"));
         }
-        let Some((a, b)) = edge(&graph.regions[from], seam) else {
+        let Some((a, b)) = end_points(&graph.regions[from.0], seam.edge) else {
             return invalid(format!(
                 "seam {k} ({from} -> {to}): region {from} has no edge {} on ring {}",
-                seam.index, seam.ring
+                seam.edge.index, seam.edge.ring
             ));
         };
         if a == b {
             return invalid(format!(
                 "seam {k} ({from} -> {to}): edge {} of ring {} has zero length",
-                seam.index, seam.ring
+                seam.edge.index, seam.edge.ring
             ));
         }
         if !directed.insert((from, to)) {
             return invalid(format!("seam {k}: {from} -> {to} is given twice"));
         }
+        seams.push(DirectedSeam {
+            from,
+            to,
+            a: [a.x, a.y],
+            b: [b.x, b.y],
+        });
     }
     if let Some(&(from, to)) = directed
         .iter()
@@ -70,7 +78,7 @@ pub(crate) fn validate_graph(graph: &RegionGraph) -> Result<()> {
             "seam {from} -> {to} is missing its reverse direction"
         ));
     }
-    Ok(())
+    Ok(seams)
 }
 
 fn validate_region(region: &Region) -> std::result::Result<(), String> {
@@ -96,47 +104,28 @@ pub(crate) fn check_ring(ring: &Ring) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// End points of the edge a seam runs through, if `from` has that edge.
-fn edge(from: &Region, seam: &Seam) -> Option<(Point2d, Point2d)> {
-    let ring = match seam.ring as usize {
-        0 => &from.outer,
-        k => from.holes.get(k - 1)?,
-    };
-    let (i, n) = (seam.index as usize, ring.points.len());
+/// End points of `edge`, if `region` has it.
+fn end_points(region: &Region, edge: RingEdge) -> Option<(Point2d, Point2d)> {
+    let ring = region.rings().nth(edge.ring)?;
+    let (i, n) = (edge.index, ring.points.len());
     (i < n).then(|| (ring.points[i], ring.points[(i + 1) % n]))
 }
 
-/// The seams of a validated graph with their segments, in input order.
-pub(crate) fn directed_seams(graph: &RegionGraph) -> Vec<DirectedSeam> {
-    graph
-        .seams
-        .iter()
-        .map(|seam| {
-            let (a, b) = edge(&graph.regions[seam.from], seam).expect("a validated seam");
-            DirectedSeam {
-                from: seam.from,
-                to: seam.to,
-                a: [a.x, a.y],
-                b: [b.x, b.y],
-            }
-        })
-        .collect()
-}
-
-/// Portal edges of `region` in a validated graph, as (ring, edge index): the
-/// edges its seams run through.
-pub(crate) fn portals(graph: &RegionGraph, region: usize) -> HashSet<(u32, u32)> {
+/// Portal edges of `region` in a validated graph: the edges its seams run
+/// through.
+pub(crate) fn portals(graph: &RegionGraph, region: RegionId) -> HashSet<RingEdge> {
     graph
         .seams
         .iter()
         .filter(|seam| seam.from == region)
-        .map(|seam| (seam.ring, seam.index))
+        .map(|seam| seam.edge)
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Seam;
     use crate::test_support::*;
 
     /// Two rooms joined along x = 5; the second has a hole.
@@ -151,7 +140,7 @@ mod tests {
 
     /// Whether `graph` is rejected, with `what` in the message.
     fn rejected(graph: &RegionGraph, what: &str) -> bool {
-        match validate_graph(graph) {
+        match checked_seams(graph) {
             Err(MultiRegionError::InvalidInput(msg)) => msg.contains(what),
             _ => false,
         }
@@ -160,45 +149,41 @@ mod tests {
     #[test]
     fn seams_are_read_off_the_rings() {
         let mut graph = two_rooms();
-        validate_graph(&graph).unwrap();
         assert_eq!(
-            directed_seams(&graph),
+            checked_seams(&graph).unwrap(),
             vec![
                 DirectedSeam {
-                    from: 0,
-                    to: 1,
+                    from: R0,
+                    to: R1,
                     a: [5., 0.],
                     b: [5., 4.]
                 },
                 DirectedSeam {
-                    from: 1,
-                    to: 0,
+                    from: R1,
+                    to: R0,
                     a: [5., 4.],
                     b: [5., 0.]
                 },
             ]
         );
-        assert_eq!(portals(&graph, 0), HashSet::from([(0, 1)]));
-        assert_eq!(portals(&graph, 1), HashSet::from([(0, 3)]));
+        assert_eq!(portals(&graph, R0), HashSet::from([edge(0, 1)]));
+        assert_eq!(portals(&graph, R1), HashSet::from([edge(0, 3)]));
 
         // A seam through a hole edge: (7, 2) -> (8, 2), the hole's edge 1.
         graph.regions.push(region(rect(7., 1., 8., 2.)));
         graph.seams.push(Seam {
-            from: 1,
-            to: 2,
-            ring: 1,
-            index: 1,
+            from: R1,
+            to: R2,
+            edge: edge(1, 1),
         });
         graph.seams.push(Seam {
-            from: 2,
-            to: 1,
-            ring: 0,
-            index: 2,
+            from: R2,
+            to: R1,
+            edge: edge(0, 2),
         });
-        validate_graph(&graph).unwrap();
-        assert_eq!(directed_seams(&graph)[2].a, [7., 2.]);
-        assert_eq!(directed_seams(&graph)[2].b, [8., 2.]);
-        assert_eq!(portals(&graph, 1), HashSet::from([(0, 3), (1, 1)]));
+        let seam = checked_seams(&graph).unwrap()[2];
+        assert_eq!((seam.a, seam.b), ([7., 2.], [8., 2.]));
+        assert_eq!(portals(&graph, R1), HashSet::from([edge(0, 3), edge(1, 1)]));
     }
 
     #[test]
@@ -229,18 +214,18 @@ mod tests {
             change(&mut g);
             g
         };
-        assert!(rejected(&with(|g| g.seams[0].to = 2), "unknown region"));
-        assert!(rejected(&with(|g| g.seams[0].to = 0), "to itself"));
+        assert!(rejected(&with(|g| g.seams[0].to = R2), "unknown region"));
+        assert!(rejected(&with(|g| g.seams[0].to = R0), "to itself"));
         assert!(rejected(
-            &with(|g| g.seams[0].index = 4),
+            &with(|g| g.seams[0].edge.index = 4),
             "has no edge 4 on ring 0"
         ));
         assert!(rejected(
-            &with(|g| g.seams[0].ring = 1),
+            &with(|g| g.seams[0].edge.ring = 1),
             "has no edge 1 on ring 1"
         ));
         assert!(rejected(
-            &with(|g| g.seams[1].ring = 2),
+            &with(|g| g.seams[1].edge.ring = 2),
             "has no edge 3 on ring 2"
         ));
         assert!(rejected(

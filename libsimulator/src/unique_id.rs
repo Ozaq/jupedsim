@@ -11,7 +11,6 @@
 /// let first = MyId::unique();
 /// assert_eq!(first.get(), 1);
 /// assert_ne!(first, MyId::unique());
-/// assert_ne!(first, MyId::INVALID);
 /// assert_eq!(MyId::from(7).to_string(), "7");
 /// ```
 ///
@@ -25,9 +24,6 @@ macro_rules! unique_id {
         $visibility struct $name(u64);
 
         impl $name {
-            /// The id of nothing. Never handed out by [`Self::unique`].
-            pub const INVALID: Self = Self(0);
-
             /// The next free id, starting from 1.
             #[allow(dead_code)]
             pub fn unique() -> Self {
@@ -42,6 +38,7 @@ macro_rules! unique_id {
             }
         }
 
+        /// An id that comes from outside, e.g. from Python. There may be nothing that has it.
         impl From<u64> for $name {
             fn from(id: u64) -> Self {
                 Self(id)

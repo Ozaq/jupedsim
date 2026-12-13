@@ -6,7 +6,7 @@ use simulator::{
     agent_generations::AgentGenerations,
     agent_view::{AgentStep, AgentView},
     generic_agent::{AgentId, GenericAgent},
-    geometry::Geometry,
+    geometry::{Geometry, RegionId},
     kernel::{Point, Vector},
     neighborhood_search::NeighborhoodSearch,
     operational_decision_system::OperationalDecisionSystem,
@@ -51,7 +51,7 @@ impl OperationalModel for ConstantVelocityModel {
 
 fn make_agent(geometry: &Geometry, start: Point, velocity: Vector) -> GenericAgent {
     GenericAgent::new(
-        geometry.get_location(start, 0).unwrap(),
+        geometry.get_location(start, RegionId(0)).unwrap(),
         CustomModelState::new(ConstantVelocity(velocity)),
     )
 }
@@ -86,7 +86,7 @@ fn walking_the_step_lands_where_dead_reckoning_says() {
     assert_near(location.xy().x, 1.0);
     assert_near(location.xy().y, 0.0);
     assert_near(location.z(), 0.0);
-    assert_eq!(location.region(), 0);
+    assert_eq!(location.region(), RegionId(0));
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn it_stays_on_the_sheet_over_many_steps() {
             .unwrap();
         let location = agents.current()[0].location;
         assert_near(location.z(), 0.0);
-        assert_eq!(location.region(), 0);
+        assert_eq!(location.region(), RegionId(0));
     }
     // After `STEPS` steps the agent advanced by velocity * DT * STEPS.
     let end = agents.current()[0].location.xy();

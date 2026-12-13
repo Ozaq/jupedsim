@@ -5,7 +5,7 @@ use simulator::{
     Error, Result,
     floorfield_routing_engine::{FloorfieldOptions, GridInfo, SpeedGrid, TravelTimeGrid},
     generic_agent::AgentId,
-    geometry::Geometry,
+    geometry::{Geometry, RegionId},
     kernel::{Point, Vector},
     operational_models::{
         AnticipationVelocityModel, AnticipationVelocityModelState, agent_rng::AgentRngSeeder,
@@ -44,14 +44,14 @@ fn on_the_u_stair() -> (Simulation, TwoConnectedRegionsWithLanding) {
     (simulation_on(&stair.geometry, model()), stair)
 }
 
-fn add_agent(sim: &Simulation, xy: Xy, region_id: usize, route: RouteId) -> AgentId {
+fn add_agent(sim: &Simulation, xy: Xy, region_id: RegionId, route: RouteId) -> AgentId {
     let location = at(sim, xy, region_id);
     let state = State::default().into();
     sim.add_agent(&location, route, None, state, String::new())
         .unwrap()
 }
 
-fn add_exit(sim: &Simulation, outline: &[Xy], region_id: usize) -> StageId {
+fn add_exit(sim: &Simulation, outline: &[Xy], region_id: RegionId) -> StageId {
     let description = StageDescription {
         kind: StageKind::Exit,
         areas: vec![area(outline, region_id)],
@@ -272,7 +272,7 @@ const SQUARE: [Xy; 4] = [(2., 2.), (4., 2.), (4., 4.), (2., 4.)];
 fn a_stage_in_an_unknown_region_is_rejected() {
     let description = StageDescription {
         kind: StageKind::Exit,
-        areas: vec![area(&SQUARE, 99)],
+        areas: vec![area(&SQUARE, RegionId(99))],
     };
     let added = InARoom::flat().sim.add_stage(&description, String::new());
     assert!(added.is_err());
@@ -456,11 +456,12 @@ fn invalid_speed_fields_are_rejected() {
         let error = fails_with(result, "Unknown region ID 99");
         assert!(matches!(error, Error::NotFound(_)));
     };
-    unknown(sim.grid_info(99).map(drop));
-    unknown(sim.set_default_speed_field(99, defaults));
-    unknown(sim.set_custom_speed_field(exit, 99, defaults));
-    unknown(sim.has_custom_speed_field(exit, 99).map(drop));
-    unknown(sim.clear_custom_speed_field(exit, 99));
+    let region = RegionId(99);
+    unknown(sim.grid_info(region).map(drop));
+    unknown(sim.set_default_speed_field(region, defaults));
+    unknown(sim.set_custom_speed_field(exit, region, defaults));
+    unknown(sim.has_custom_speed_field(exit, region).map(drop));
+    unknown(sim.clear_custom_speed_field(exit, region));
 }
 
 /// The switchback stair straight from a surface mesh, the way an OBJ file arrives: a geometry with
@@ -708,7 +709,7 @@ fn a_rejected_agent_takes_no_turn_and_targets_no_stage() {
     let route = room.sim.add_route(&[in_turn], String::new()).unwrap();
     let first_stage = |xy| {
         let id = room.add_agent(xy, route)?;
-        room.sim.agent(id).map(|agent| agent.stage_id)
+        room.sim.agent(id).map(|agent| agent.stage_id().unwrap())
     };
 
     set_hook(Hook::Seed, rejected);

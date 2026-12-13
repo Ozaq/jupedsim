@@ -3,7 +3,7 @@ use simulator::{
     Error, Result,
     agent_generations::AgentGenerations,
     generic_agent::GenericAgent,
-    geometry::Geometry,
+    geometry::{Geometry, RegionId},
     kernel::{Point, Vector},
     neighborhood_search::NeighborhoodSearch,
     operational_decision_system::OperationalDecisionSystem,
@@ -151,7 +151,7 @@ fn head_on_pairs(
                 model.seed_agent_state(&mut state).unwrap();
             }
             let position = Point::new(10.0 - heading, 2.0 + row * 8.0);
-            let location = geometry.get_location(position, 0).unwrap();
+            let location = geometry.get_location(position, RegionId(0)).unwrap();
             GenericAgent {
                 route_orientation: orientation,
                 ..GenericAgent::new(location, state)

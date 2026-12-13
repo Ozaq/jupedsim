@@ -2,10 +2,9 @@
 use std::sync::Arc;
 
 use simulator::{
-    destination::Destination,
-    floorfield_routing_engine::{FloorfieldOptions, FloorfieldRoutingEngine},
+    floorfield_routing_engine::{DestinationId, FloorfieldOptions, FloorfieldRoutingEngine},
     generic_agent::GenericAgent,
-    geometry::Geometry,
+    geometry::{Geometry, RegionId},
     kernel::Point,
     operational_models::CollisionFreeSpeedModelTordeux2016State,
     polygon::Polygon,
@@ -27,20 +26,19 @@ impl World {
         }
     }
 
-    fn destination(&mut self, lower: Xy, upper: Xy, region: usize) -> Destination {
+    fn destination(&mut self, lower: Xy, upper: Xy, region: RegionId) -> DestinationId {
         let area = Polygon::new(&rectangle_points(lower, upper)).unwrap();
         let pieces = self.geometry.clip_to_region(&area, region).unwrap();
         self.engine.register_destination(&pieces).unwrap()
     }
 
     /// Whether an agent at this place has reached `stage`.
-    fn is_reached(&mut self, stage: &Stage, (x, y): Xy, region: usize) -> bool {
+    fn is_reached(&mut self, stage: &Stage, (x, y): Xy, region: RegionId) -> bool {
         let location = self.geometry.get_location(Point::new(x, y), region);
-        let mut agent = GenericAgent::new(
+        let agent = GenericAgent::new(
             location.unwrap(),
             CollisionFreeSpeedModelTordeux2016State::default(),
         );
-        agent.stage_id = stage.id;
         stage.is_reached_by(&mut self.engine, &agent).unwrap()
     }
 }

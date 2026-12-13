@@ -6,11 +6,11 @@
 use std::sync::Arc;
 
 use floorfield::{
-    AreaPiece, Point2d, Region, RegionGraph, Ring, Seam,
+    AreaPiece, DestinationId, Point2d, Region, RegionGraph, Ring, Seam,
     multi_region::{FieldSettings, MultiRegionError, MultiRegionFloorfield},
 };
 use simulator::{
-    geometry::{Geometry, GeometryBuilder, Location},
+    geometry::{Geometry, GeometryBuilder, Location, RegionId},
     kernel::{Point, Point3, Vector},
     polygon::{PolyWithHoles, Polygon},
     surface_mesh_shortest_path_routing_engine::SurfaceMeshShortestPathRoutingEngine,
@@ -34,19 +34,21 @@ fn to_floorfield(geometry: &Geometry) -> RegionGraph {
         regions: Vec::new(),
         seams: Vec::new(),
     };
-    for (from, region) in geometry.region_graph_2d().unwrap().iter().enumerate() {
+    for (from, region) in geometry
+        .region_ids()
+        .zip(geometry.region_graph_2d().unwrap())
+    {
         let polygon = &region.polygon;
         out.regions.push(Region {
             outer: to_ring(&polygon.outer),
             holes: polygon.holes.iter().map(|hole| to_ring(hole)).collect(),
         });
-        out.seams
-            .extend(region.seams.iter().map(|&(to, seam)| Seam {
-                from,
-                to,
-                ring: seam.ring.try_into().unwrap(),
-                index: seam.index.try_into().unwrap(),
-            }));
+        out.seams.extend(
+            region
+                .seams
+                .iter()
+                .map(|&(to, edge)| Seam { from, to, edge }),
+        );
     }
     out
 }
@@ -67,7 +69,7 @@ fn field_over(geometry: &Geometry, cell_size: f64) -> MultiRegionFloorfield {
     field_of(&to_floorfield(geometry), cell_size).unwrap()
 }
 
-fn location(geometry: &Geometry, (x, y): Xy, region: usize) -> Location {
+fn location(geometry: &Geometry, (x, y): Xy, region: RegionId) -> Location {
     geometry.get_location(Point::new(x, y), region).unwrap()
 }
 
@@ -76,7 +78,12 @@ fn p2d((x, y): Xy) -> Point2d {
 }
 
 /// Travel time at `(x, y)` in `region`.
-fn time_at(field: &mut MultiRegionFloorfield, region: usize, dest: usize, (x, y): Xy) -> f64 {
+fn time_at(
+    field: &mut MultiRegionFloorfield,
+    region: RegionId,
+    dest: DestinationId,
+    (x, y): Xy,
+) -> f64 {
     let grid = field.region_grid(region).unwrap();
     let col = ((x - grid.origin_x) / grid.cell_size).floor() as usize;
     let row = ((y - grid.origin_y) / grid.cell_size).floor() as usize;
@@ -91,7 +98,7 @@ fn trace(
     geometry: &Geometry,
     field: &mut MultiRegionFloorfield,
     mut from: Location,
-    dest: usize,
+    dest: DestinationId,
 ) -> Vec<Location> {
     let mut path = vec![from];
     for _ in 0..2000 {
@@ -256,7 +263,8 @@ fn exit_spanning_several_regions() {
     let rooms = two_rooms();
     let geo = &rooms.geometry;
     let exit = Polygon::new(&rectangle_points((9.5, 4.), (11.5, 6.))).unwrap();
-    let pieces: Vec<AreaPiece> = (0..3)
+    let pieces: Vec<AreaPiece> = geo
+        .region_ids()
         .flat_map(|region| geo.clip_to_region(&exit, region).unwrap())
         .map(|piece| AreaPiece {
             region: piece.region_id,
@@ -409,9 +417,12 @@ fn errors_become_exceptions() {
         field.add_point_destination(ground, 50., 50.),
         "(50, 50) is not walkable in region 0",
     );
-    fails(field.add_point_destination(7, 1., 1.), "unknown region 7");
     fails(
-        field.region_direction(ground, p2d((1., 1.)), 42),
+        field.add_point_destination(RegionId(7), 1., 1.),
+        "unknown region 7",
+    );
+    fails(
+        field.region_direction(ground, p2d((1., 1.)), DestinationId(42)),
         "unknown destination 42",
     );
     let dest = field.add_point_destination(ground, 1., 2.5).unwrap();
@@ -434,7 +445,7 @@ fn errors_become_exceptions() {
     assert!(field_of(&graph, 1e-5).is_err(), "grid too large");
 
     let mut no_such_edge = graph.clone();
-    no_such_edge.seams[0].index = 99;
+    no_such_edge.seams[0].edge.index = 99;
     assert!(field_of(&no_such_edge, 0.1).is_err());
     let mut one_direction_only = graph;
     one_direction_only.seams.pop();
