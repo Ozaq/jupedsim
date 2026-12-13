@@ -41,6 +41,18 @@ impl<'a> EnvironmentQuery<'a> {
         self.neighborhood_search.in_range(self.agents, from, radius)
     }
 
+    /// Calls `visit` with the agents of [`Self::agents_in_range`], in the same order, until it
+    /// fails.
+    pub fn try_for_each_agent_in_range(
+        &self,
+        from: Point,
+        radius: f64,
+        visit: impl FnMut(&'a GenericAgent) -> Result<()>,
+    ) -> Result<()> {
+        self.neighborhood_search
+            .try_for_each_in_range(self.agents, from, radius, visit)
+    }
+
     /// Whether the straight horizontal step `direction` from `who` is free of geometry.
     pub fn no_geometry_along(&self, who: &Location, direction: Vector) -> Result<bool> {
         self.geometry.no_geometry_along(who, direction)

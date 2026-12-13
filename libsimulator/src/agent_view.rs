@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! What the operational models get to see.
 
-use std::{borrow::Cow, ops::Deref};
+use std::ops::{Deref, DerefMut};
 
 use crate::{
     environment_query::EnvironmentQuery,
@@ -14,19 +14,40 @@ use crate::{
     operational_models::OperationalModelState,
 };
 
+/// The state a neighbor is seen with.
+///
+/// Like a `Cow`, but as small as a reference: models collect many neighbors in every step.
+#[derive(Clone, Debug)]
+pub enum NeighborState<'a> {
+    /// The state of the neighbor itself.
+    Stored(&'a OperationalModelState),
+    /// What a [`NeighborStateMapper`] made of it.
+    Mapped(Box<OperationalModelState>),
+}
+
+impl Deref for NeighborState<'_> {
+    type Target = OperationalModelState;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Stored(state) => state,
+            Self::Mapped(state) => state,
+        }
+    }
+}
+
 /// A neighbouring agent as seen from the agent that asked for it.
 #[derive(Clone, Debug)]
 pub struct NeighborView<'a> {
     pub relative_position: Vector,
-    /// The state of the neighbor, or what a [`NeighborStateMapper`] made of it.
-    pub state: Cow<'a, OperationalModelState>,
+    pub state: NeighborState<'a>,
     /// Only [`AgentView`] has access to it: agents do not know absolute positions.
-    location: Location,
+    location: &'a Location,
 }
 
 /// A wall segment as seen from the agent that asked for it. It carries what agents typically
 /// use/compute to avoid repetitions plus harmonizes computation.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WallView {
     /// The segment itself, relative to the agent.
     pub segment: LineSegment,
@@ -58,6 +79,44 @@ impl WallView {
     /// Whether the wall blocks `line_of_sight`, which is relative to the agent as well.
     pub fn intersects(&self, line_of_sight: LineSegment) -> bool {
         geometric_functions::intersects(line_of_sight, self.segment)
+    }
+}
+
+/// The walls [`AgentView::walls_ahead`] found, three at most. They are kept inline, as models ask
+/// for them in every step of every agent.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WallsAhead {
+    walls: [WallView; 3],
+    count: usize,
+}
+
+impl WallsAhead {
+    fn push(&mut self, wall: WallView) {
+        self.walls[self.count] = wall;
+        self.count += 1;
+    }
+}
+
+impl Deref for WallsAhead {
+    type Target = [WallView];
+
+    fn deref(&self) -> &Self::Target {
+        &self.walls[..self.count]
+    }
+}
+
+impl DerefMut for WallsAhead {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.walls[..self.count]
+    }
+}
+
+impl IntoIterator for WallsAhead {
+    type Item = WallView;
+    type IntoIter = std::iter::Take<std::array::IntoIter<WallView, 3>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.walls.into_iter().take(self.count)
     }
 }
 
@@ -104,24 +163,28 @@ impl<'a> AgentView<'a> {
         let mut neighbors = Vec::new();
         // The grid searches by (x, y). Only filters out the asking agent itself plus applies a
         // quick z-filter - whether agents are "too far" away in z.
-        for candidate in self.world.agents_in_range(here.xy(), radius) {
-            if candidate.id == self.agent.id
-                || (candidate.location.z() - here.z()).abs() > INTERACTION_HEIGHT
-            {
-                continue;
-            }
-            let neighbor = NeighborView {
-                relative_position: candidate.location.xy() - here.xy(),
-                state: match self.neighbor_state_mapper {
-                    Some(mapper) => Cow::Owned(mapper.map_to_current_state(&candidate.state)?),
-                    None => Cow::Borrowed(&candidate.state),
-                },
-                location: candidate.location,
-            };
-            if filter(&neighbor)? {
-                neighbors.push(neighbor);
-            }
-        }
+        self.world
+            .try_for_each_agent_in_range(here.xy(), radius, |candidate| {
+                if candidate.id == self.agent.id
+                    || (candidate.location.z() - here.z()).abs() > INTERACTION_HEIGHT
+                {
+                    return Ok(());
+                }
+                let neighbor = NeighborView {
+                    relative_position: candidate.location.xy() - here.xy(),
+                    state: match self.neighbor_state_mapper {
+                        Some(mapper) => NeighborState::Mapped(Box::new(
+                            mapper.map_to_current_state(&candidate.state)?,
+                        )),
+                        None => NeighborState::Stored(&candidate.state),
+                    },
+                    location: &candidate.location,
+                };
+                if filter(&neighbor)? {
+                    neighbors.push(neighbor);
+                }
+                Ok(())
+            })?;
         Ok(neighbors)
     }
 
@@ -140,7 +203,7 @@ impl<'a> AgentView<'a> {
     /// neighbor can be walked on the surface.
     pub fn no_geometry_between(&self, neighbor: &NeighborView<'_>) -> Result<bool> {
         self.world
-            .no_geometry_between(&self.agent.location, &neighbor.location)
+            .no_geometry_between(&self.agent.location, neighbor.location)
     }
 
     /// Wall segments within `distance` of the agent, relative to it. They are turned into
@@ -162,7 +225,7 @@ impl<'a> AgentView<'a> {
     /// faster than [`Self::walls_in_range`].
     ///
     /// Gives one wall at most per line: the centre line and the two shoulder lines.
-    pub fn walls_ahead(&self, direction: Vector, half_width: f64) -> Result<Vec<WallView>> {
+    pub fn walls_ahead(&self, direction: Vector, half_width: f64) -> Result<WallsAhead> {
         let here = &self.agent.location;
         let side = direction.normalized().rotate90_deg() * half_width;
         // As the radius check is symmetric, this covers both shoulder lines.
@@ -170,9 +233,9 @@ impl<'a> AgentView<'a> {
             .world
             .no_geometry_in_range(here, (side + direction).norm())?
         {
-            return Ok(Vec::new());
+            return Ok(WallsAhead::default());
         }
-        let mut walls: Vec<WallView> = Vec::new();
+        let mut walls = WallsAhead::default();
         let mut add = |wall: LineSegment| {
             let view = WallView::new(here.xy(), wall);
             let reversed = LineSegment::new(view.segment.p2, view.segment.p1);

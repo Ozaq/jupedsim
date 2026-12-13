@@ -94,8 +94,17 @@ fn order_is_by_column_row_and_then_position_in_the_slice() {
     let mut neighborhood = NeighborhoodSearch::new(3.0);
     neighborhood.update(&items);
     let in_order = |items: &[ValueWithPos], neighborhood: &NeighborhoodSearch| -> Vec<i32> {
-        let found = neighborhood.in_range(items, Point::ORIGIN, 6.0);
-        found.map(|item| item.2).collect()
+        let found: Vec<i32> = neighborhood
+            .in_range(items, Point::ORIGIN, 6.0)
+            .map(|item| item.2)
+            .collect();
+        let mut visited = Vec::new();
+        let result = neighborhood.try_for_each_in_range(items, Point::ORIGIN, 6.0, |item| {
+            visited.push(item.2);
+            Ok::<_, ()>(())
+        });
+        assert_eq!((result, &visited), (Ok(()), &found));
+        found
     };
     assert_eq!(in_order(&items, &neighborhood), [3, 1, 4, 2, 0]);
 

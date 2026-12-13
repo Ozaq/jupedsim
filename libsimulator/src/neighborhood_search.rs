@@ -117,4 +117,35 @@ impl NeighborhoodSearch {
             .map(move |&index| &items[index])
             .filter(move |item| distance_squared(item.xy(), position) <= radius_squared)
     }
+
+    /// Calls `visit` with the items of [`Self::in_range`], in the same order, until it fails. The
+    /// models query their neighbors with it: plain loops are faster than the nested iterator.
+    pub fn try_for_each_in_range<'a, T: Located, E>(
+        &self,
+        items: &'a [T],
+        position: Point,
+        radius: f64,
+        mut visit: impl FnMut(&'a T) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let center = self.cell_of(position);
+        let offset = (radius / self.cell_size).ceil() as i32;
+        let radius_squared = radius * radius;
+
+        for idx in center.idx.wrapping_sub(offset)..=center.idx.wrapping_add(offset) {
+            for idy in center.idy.wrapping_sub(offset)..=center.idy.wrapping_add(offset) {
+                for &index in self
+                    .grid
+                    .get(&Grid2DIndex { idx, idy })
+                    .into_iter()
+                    .flatten()
+                {
+                    let item = &items[index];
+                    if distance_squared(item.xy(), position) <= radius_squared {
+                        visit(item)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
