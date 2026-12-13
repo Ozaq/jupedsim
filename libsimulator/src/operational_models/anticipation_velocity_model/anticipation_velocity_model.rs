@@ -38,7 +38,7 @@ impl AnticipationVelocityModel {
         desired_direction: Vector,
         calculated_direction: Vector,
         dt: f64,
-    ) -> Vector {
+    ) -> Result<Vector> {
         let actual_direction = current_state.orientation;
         let updated_direction = if desired_direction.scalar_product(calculated_direction)
             * desired_direction.scalar_product(actual_direction)
@@ -48,11 +48,11 @@ impl AnticipationVelocityModel {
         } else {
             // Compute the rate of change of direction (Eq. 7)
             let direction_derivative = (calculated_direction.normalized() - actual_direction)
-                .guarded_division(current_state.reaction_time);
+                .guarded_division(current_state.reaction_time)?;
             actual_direction + direction_derivative * dt
         };
 
-        updated_direction.normalized()
+        Ok(updated_direction.normalized())
     }
 
     fn optimal_speed(
@@ -222,7 +222,7 @@ impl OperationalModel for AnticipationVelocityModel {
             direction = current_state.orientation;
         }
 
-        direction = Self::update_direction(current_state, desired_direction, direction, step.dt);
+        direction = Self::update_direction(current_state, desired_direction, direction, step.dt)?;
         let mut spacing = f64::MAX;
         for neighbor in &neighborhood {
             spacing = min(

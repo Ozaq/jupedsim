@@ -63,7 +63,7 @@ impl SocialForceModel {
     }
 
     /// Driving force acting on an agent walking along `e0`.
-    fn driving_force(current_state: &State, e0: Vector) -> Vector {
+    fn driving_force(current_state: &State, e0: Vector) -> Result<Vector> {
         (e0 * current_state.desired_speed - current_state.velocity)
             .guarded_division(current_state.reaction_time)
     }
@@ -139,7 +139,7 @@ impl OperationalModel for SocialForceModel {
         step: &AgentStep<'_>,
     ) -> Result<Vector> {
         let current_state = current.social_force()?;
-        let mut forces = Self::driving_force(current_state, step.route_orientation());
+        let mut forces = Self::driving_force(current_state, step.route_orientation())?;
 
         let neighborhood =
             step.other_agents_in_range_if(self.cut_off_radius, |n| step.no_geometry_between(n))?;
@@ -147,7 +147,7 @@ impl OperationalModel for SocialForceModel {
         for neighbor in &neighborhood {
             f_rep += self.agent_force(current_state, neighbor)?;
         }
-        forces += f_rep.guarded_division(current_state.mass);
+        forces += f_rep.guarded_division(current_state.mass)?;
         let mut obstacle_f = Vector::ZERO;
         for wall in step.walls_ahead(
             (current_state.velocity + forces * step.dt).normalized() * WALL_SEARCH_RADIUS,
@@ -155,7 +155,7 @@ impl OperationalModel for SocialForceModel {
         )? {
             obstacle_f += self.obstacle_force(current_state, &wall);
         }
-        forces += obstacle_f.guarded_division(current_state.mass);
+        forces += obstacle_f.guarded_division(current_state.mass)?;
 
         let velocity = current_state.velocity + forces * step.dt;
         next.social_force_mut()?.velocity = velocity;

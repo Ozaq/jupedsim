@@ -130,7 +130,7 @@ fn check_vector(case: &mut Case) {
     case.check_vector("-a", -a);
     case.check_vector("a * f", a * f);
     case.check_vector("a / f", a / f);
-    case.check_vector("guarded_division", a.guarded_division(f));
+    case.check_vector("guarded_division", a.guarded_division(f).unwrap());
     let (norm, direction) = a.norm_and_normalized();
     case.check("norm_and_normalized", norm);
     case.check_vector("norm_and_normalized", direction);

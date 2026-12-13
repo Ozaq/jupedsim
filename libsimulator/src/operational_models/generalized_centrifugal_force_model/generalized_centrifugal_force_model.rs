@@ -68,7 +68,7 @@ impl GeneralizedCentrifugalForceModel {
         mass: f64,
         tau: f64,
         delta_t: f64,
-    ) -> (Vector, Option<Vector>) {
+    ) -> Result<(Vector, Option<Vector>)> {
         let smoothed = (orientation_to_target != Vector::ZERO).then(|| {
             mollify_e0(
                 orientation_to_target,
@@ -80,8 +80,8 @@ impl GeneralizedCentrifugalForceModel {
         let e0 = smoothed.unwrap_or(current_state.e0);
         let f_driv = ((e0 * current_state.v0 - (current_state.orientation * current_state.speed))
             * mass)
-            .guarded_division(tau);
-        (f_driv, smoothed)
+            .guarded_division(tau)?;
+        Ok((f_driv, smoothed))
     }
 
     /// Repulsive force between two pedestrians according to the Generalized Centrifugal Force
@@ -120,7 +120,7 @@ impl GeneralizedCentrifugalForceModel {
                 "Distance between two pedestrians is small ({}<{}). Force can not be calculated.",
                 FmtDouble(distp12.norm()),
                 FmtDouble(J_EPS)
-            );
+            )?;
             // Parameter values are not chosen wisely --> unrealistic overlaping ... ignore.
             return Ok(Vector::ZERO);
         }
@@ -193,7 +193,7 @@ impl GeneralizedCentrifugalForceModel {
             log_error!(
                 "NAN return distp12 {distp12} Frep={f_rep} K_ij={}",
                 FmtFixed(k_ij)
-            );
+            )?;
         }
         Ok(f_rep)
     }
@@ -392,11 +392,11 @@ impl OperationalModel for GeneralizedCentrifugalForceModel {
             current_state.mass,
             current_state.tau,
             step.dt,
-        );
+        )?;
 
         let mut repwall = Vector::ZERO;
         let velocity_without_walls = (current_state.orientation * current_state.speed)
-            + (fd + f_rep).guarded_division(current_state.mass) * step.dt;
+            + (fd + f_rep).guarded_division(current_state.mass)? * step.dt;
         // The side lines run along the widest the ellipse gets, plus the interpolation margin.
         for wall in step.walls_ahead(
             velocity_without_walls.normalized() * WALL_SEARCH_RADIUS,
@@ -404,7 +404,7 @@ impl OperationalModel for GeneralizedCentrifugalForceModel {
         )? {
             repwall += self.force_rep_wall(current_state, &wall);
         }
-        let acc = (fd + f_rep + repwall).guarded_division(current_state.mass);
+        let acc = (fd + f_rep + repwall).guarded_division(current_state.mass)?;
 
         let velocity = (current_state.orientation * current_state.speed) + acc * step.dt;
 

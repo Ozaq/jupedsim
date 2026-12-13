@@ -22,7 +22,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use crate::log_error;
+use crate::{error::Result, log_error};
 
 /// Where an event comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,7 +193,8 @@ impl Session {
 
 fn report_failure(path: Option<PathBuf>) {
     if let Some(path) = path {
-        log_error!("Failed to write Perfetto trace to: {}", path.display());
+        // Nobody who could handle it: a callback that fails does not stop the traced code.
+        let _ = log_error!("Failed to write Perfetto trace to: {}", path.display());
     }
 }
 
@@ -230,22 +231,23 @@ pub fn is_enabled() -> bool {
 /// Ends the tracing session and saves its trace to `filename`, replacing a file of that name. Does
 /// nothing if there is no session. An empty `filename` discards the trace, like [`disable`]. If the
 /// trace cannot be saved it is lost, and that is logged as an error: "Failed to save Perfetto
-/// trace to: {filename}".
-pub fn dump_and_reset(filename: &str) {
+/// trace to: {filename}". Fails only if the logging callback does.
+pub fn dump_and_reset(filename: &str) -> Result<()> {
     ENABLED.store(false, Ordering::Release);
     let Some(mut session) = lock_session().take() else {
-        return;
+        return Ok(());
     };
     let complete = session.finish();
     if filename.is_empty() || !complete {
         let _ = fs::remove_file(&session.temp_path);
     }
     if filename.is_empty() {
-        return;
+        return Ok(());
     }
     if !complete || move_file(&session.temp_path, Path::new(filename)).is_err() {
-        log_error!("Failed to save Perfetto trace to: {filename}");
+        log_error!("Failed to save Perfetto trace to: {filename}")?;
     }
+    Ok(())
 }
 
 /// Renames, or copies and deletes if that does not work, e.g. across devices. The source is gone
@@ -673,7 +675,7 @@ mod tests {
         ));
         fs::create_dir_all(&directory).unwrap();
         let file = directory.join("trace.pftrace");
-        dump_and_reset(file.to_str().unwrap());
+        dump_and_reset(file.to_str().unwrap()).unwrap();
         let trace = decode(&fs::read(&file).unwrap());
         fs::remove_dir_all(directory).unwrap();
         trace
@@ -684,6 +686,7 @@ mod tests {
         let sink = Arc::clone(&errors);
         logger::set_callback(Level::Error, move |message| {
             sink.lock().unwrap().push(message.to_owned());
+            Ok(())
         });
         errors
     }
@@ -856,7 +859,7 @@ mod tests {
         begin_event(Category::Python, "a");
         disable();
         let file = std::env::temp_dir().join(format!("jupedsim-discarded-{}", std::process::id()));
-        dump_and_reset(file.to_str().unwrap());
+        dump_and_reset(file.to_str().unwrap()).unwrap();
         assert!(!file.exists());
     }
 
@@ -865,7 +868,7 @@ mod tests {
         let _lock = exclusive();
         let errors = collect_errors();
         let file = std::env::temp_dir().join(format!("jupedsim-nothing-{}", std::process::id()));
-        dump_and_reset(file.to_str().unwrap());
+        dump_and_reset(file.to_str().unwrap()).unwrap();
         logger::clear_callback(Level::Error);
         assert!(!file.exists());
         assert!(errors.lock().unwrap().is_empty());
@@ -877,7 +880,7 @@ mod tests {
         let errors = collect_errors();
         enable();
         begin_event(Category::Python, "a");
-        dump_and_reset("");
+        dump_and_reset("").unwrap();
         logger::clear_callback(Level::Error);
         assert!(!is_enabled());
         assert!(errors.lock().unwrap().is_empty());
@@ -894,7 +897,7 @@ mod tests {
         enable();
         begin_event(Category::Python, "a");
         end_event(Category::Python);
-        dump_and_reset(file.to_str().unwrap());
+        dump_and_reset(file.to_str().unwrap()).unwrap();
         assert_eq!(decode(&fs::read(&file).unwrap()).events.len(), 2);
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
         fs::remove_dir_all(directory).unwrap();
@@ -911,7 +914,7 @@ mod tests {
             .join("no")
             .join("trace.pftrace");
         let name = file.to_str().unwrap().to_owned();
-        dump_and_reset(&name);
+        dump_and_reset(&name).unwrap();
         logger::clear_callback(Level::Error);
         assert!(!is_enabled());
         assert_eq!(
@@ -970,7 +973,7 @@ mod tests {
         begin_event(Category::Python, "integration_probe");
         end_event(Category::Python);
         let file = std::env::temp_dir().join(format!("jupedsim-pytest-{}", std::process::id()));
-        dump_and_reset(file.to_str().unwrap());
+        dump_and_reset(file.to_str().unwrap()).unwrap();
         assert!(!file.exists());
         // test_trace_event_balanced_when_body_raises: a dump of an enabled session is not empty.
         enable();
@@ -979,7 +982,7 @@ mod tests {
         begin_event(Category::Python, "region");
         end_event(Category::Python);
         assert!(is_enabled());
-        dump_and_reset(file.to_str().unwrap());
+        dump_and_reset(file.to_str().unwrap()).unwrap();
         assert!(fs::metadata(&file).unwrap().len() > 0);
         fs::remove_file(&file).unwrap();
         disable();
@@ -1016,7 +1019,7 @@ mod tests {
         assert!(!temp.exists());
         enable();
         let temp = temp_trace_path().unwrap();
-        dump_and_reset("");
+        dump_and_reset("").unwrap();
         assert!(!temp.exists());
         enable();
         let temp = temp_trace_path().unwrap();
@@ -1026,7 +1029,7 @@ mod tests {
         enable();
         let temp = temp_trace_path().unwrap();
         let errors = collect_errors();
-        dump_and_reset("/nonexistent-directory/trace.pftrace");
+        dump_and_reset("/nonexistent-directory/trace.pftrace").unwrap();
         logger::clear_callback(Level::Error);
         assert_eq!(errors.lock().unwrap().len(), 1);
         assert!(!temp.exists());
@@ -1046,7 +1049,7 @@ mod tests {
         assert!(errors.lock().unwrap()[0].starts_with("Failed to write Perfetto trace to: "));
         let temp = temp_trace_path().unwrap();
         let file = std::env::temp_dir().join(format!("jupedsim-broken-{}", std::process::id()));
-        dump_and_reset(file.to_str().unwrap());
+        dump_and_reset(file.to_str().unwrap()).unwrap();
         logger::clear_callback(Level::Error);
         assert!(!file.exists());
         assert!(!temp.exists());

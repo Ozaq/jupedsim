@@ -4,11 +4,16 @@
 //! There is one callback per level for the whole process. Without one, messages of that level are
 //! dropped. Log with the macros [`log_debug!`](crate::log_debug), [`log_info!`](crate::log_info),
 //! [`log_warning!`](crate::log_warning) and [`log_error!`](crate::log_error).
+//!
+//! A callback may fail, e.g. raise an exception if it is written in Python. Whoever logs passes that
+//! on, so that a simulation step fails with the error of the callback.
 
 use std::{
     fmt,
     sync::{Arc, PoisonError, RwLock},
 };
+
+use crate::error::Result;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
@@ -18,7 +23,7 @@ pub enum Level {
     Error,
 }
 
-pub type LogCallback = dyn Fn(&str) + Send + Sync;
+pub type LogCallback = dyn Fn(&str) -> Result<()> + Send + Sync;
 
 /// The callbacks, indexed by [`Level`].
 static CALLBACKS: RwLock<[Option<Arc<LogCallback>>; 4]> = RwLock::new([const { None }; 4]);
@@ -33,7 +38,7 @@ fn replace_callback(level: Level, callback: Option<Arc<LogCallback>>) {
 }
 
 /// Hands the messages of `level` to `callback` from now on, instead of to the previous one.
-pub fn set_callback(level: Level, callback: impl Fn(&str) + Send + Sync + 'static) {
+pub fn set_callback(level: Level, callback: impl Fn(&str) -> Result<()> + Send + Sync + 'static) {
     replace_callback(level, Some(Arc::new(callback)));
 }
 
@@ -48,16 +53,15 @@ pub fn clear_all_callbacks() {
     }
 }
 
-/// Hands a message to the callback of `level`. Use the macros instead.
-pub fn log(level: Level, message: fmt::Arguments<'_>) {
+/// Hands a message to the callback of `level`, and fails if that does. Use the macros instead.
+pub fn log(level: Level, message: fmt::Arguments<'_>) -> Result<()> {
     // The lock is released before the call: the callback may log or change the callbacks.
     let callback = CALLBACKS.read().unwrap_or_else(PoisonError::into_inner)[level as usize].clone();
-    if let Some(callback) = callback {
-        callback(&message.to_string());
-    }
+    callback.map_or(Ok(()), |callback| callback(&message.to_string()))
 }
 
-/// Logs a message for developers. Takes the arguments of `format!`.
+/// Logs a message for developers. Takes the arguments of `format!` and returns the `Result` of the
+/// callback.
 #[macro_export]
 macro_rules! log_debug {
     ($($argument:tt)*) => {
@@ -65,7 +69,8 @@ macro_rules! log_debug {
     };
 }
 
-/// Logs an information. Takes the arguments of `format!`.
+/// Logs an information. Takes the arguments of `format!` and returns the `Result` of the
+/// callback.
 #[macro_export]
 macro_rules! log_info {
     ($($argument:tt)*) => {
@@ -73,7 +78,8 @@ macro_rules! log_info {
     };
 }
 
-/// Logs a warning. Takes the arguments of `format!`.
+/// Logs a warning. Takes the arguments of `format!` and returns the `Result` of the
+/// callback.
 #[macro_export]
 macro_rules! log_warning {
     ($($argument:tt)*) => {
@@ -81,7 +87,8 @@ macro_rules! log_warning {
     };
 }
 
-/// Logs an error. Takes the arguments of `format!`.
+/// Logs an error. Takes the arguments of `format!` and returns the `Result` of the
+/// callback.
 #[macro_export]
 macro_rules! log_error {
     ($($argument:tt)*) => {

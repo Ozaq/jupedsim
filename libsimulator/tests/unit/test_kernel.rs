@@ -37,9 +37,9 @@ fn norm_and_normalized() {
 
 #[test]
 fn guarded_division_by_zero_or_negative_returns_operand_unchanged() {
-    assert_eq!(v(1., 2.).guarded_division(0.0), v(1., 2.));
-    assert_eq!(v(1., 2.).guarded_division(-2.0), v(1., 2.));
-    assert_eq!(v(1., 2.).guarded_division(2.0), v(0.5, 1.0));
+    assert_eq!(v(1., 2.).guarded_division(0.0).unwrap(), v(1., 2.));
+    assert_eq!(v(1., 2.).guarded_division(-2.0).unwrap(), v(1., 2.));
+    assert_eq!(v(1., 2.).guarded_division(2.0).unwrap(), v(0.5, 1.0));
 }
 
 #[test]

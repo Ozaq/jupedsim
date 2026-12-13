@@ -11,16 +11,16 @@ use std::{
 
 pub use cgal_glue::surface::Point3;
 
-use crate::{fmt::FmtDouble, log_warning};
+use crate::{error::Result, fmt::FmtDouble, log_warning};
 
 /// Out of line and cold: keeps the formatting code out of every inlined division.
 #[cold]
 #[inline(never)]
-fn warn_small_divisor(f: f64) {
+fn warn_small_divisor(f: f64) -> Result<()> {
     log_warning!(
         "Vector::guarded_division dividend {} is too small. Using 1 instead.",
         FmtDouble(f)
-    );
+    )
 }
 
 /// Direction, force, velocity or offset. Defaults to the zero vector.
@@ -96,14 +96,15 @@ impl Vector {
         center + self.rotate(cphi, sphi)
     }
 
-    /// Returns the vector unchanged and logs a warning unless `f` > epsilon^2.
-    pub fn guarded_division(self, f: f64) -> Self {
+    /// Returns the vector unchanged and logs a warning unless `f` > epsilon^2. Fails only if the
+    /// logging callback does.
+    pub fn guarded_division(self, f: f64) -> Result<Self> {
         const EPS: f64 = f64::EPSILON * f64::EPSILON;
         if f > EPS {
-            return self / f;
+            return Ok(self / f);
         }
-        warn_small_divisor(f);
-        self
+        warn_small_divisor(f)?;
+        Ok(self)
     }
 }
 
