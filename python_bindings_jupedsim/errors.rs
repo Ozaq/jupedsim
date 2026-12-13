@@ -4,7 +4,9 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use pyo3::{
-    exceptions::{PyException, PyKeyError, PyRuntimeError, PyTypeError, PyValueError},
+    exceptions::{
+        PyException, PyKeyError, PyMemoryError, PyRuntimeError, PyTypeError, PyValueError,
+    },
     intern,
     prelude::*,
     sync::PyOnceLock,
@@ -101,6 +103,7 @@ pub fn to_exception(error: Error) -> PyErr {
             Error::InvalidValue(_) => &types.invalid_value_error,
             Error::InvalidType(_) => &types.invalid_type_error,
             Error::Internal(_) => &types.internal_error,
+            Error::OutOfMemory(_) => return PyMemoryError::new_err(message),
             Error::WrongStateType => return PyRuntimeError::new_err(message),
             Error::External(error) => {
                 return match error.downcast::<PyErr>() {

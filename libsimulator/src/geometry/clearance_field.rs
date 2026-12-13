@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use crate::{
-    error::{Error, Result},
+    error::{Error, Result, vec_with_room},
     kernel::Point,
     line_segment::LineSegment,
     mathematics::{clamp, max, min},
@@ -18,7 +18,7 @@ const SAFETY_MARGIN: f64 = 1e-5;
 /// When a query asks for walls in a certain radius, the clearance field can be used to quickly
 /// determine if there are any walls or seams within that radius. If the clearance value for a cell
 /// is greater than the query radius, the query can exit early without further computation.
-/// Currently, the clearance field is used for the call walls_nearby or walls_nearby_within_radius in
+/// Currently, the clearance field is used for the call walls_nearby_within_radius in
 /// the BoundaryIndex class, as well as the no_geometry_between filter in the RoutingEngine class. By
 /// treating seams as walls, the clearance field still holds as a lower bound on the distance to
 /// nearest wall in the neighboring region.
@@ -50,14 +50,12 @@ impl ClearanceField {
         segments_per_region: &[Vec<LineSegment>],
         cell_size: f64,
         max_clearance: f64,
-    ) -> Self {
-        Self {
-            cell_size,
-            rasters: segments_per_region
-                .iter()
-                .map(|segments| Raster::new(segments, cell_size, max_clearance))
-                .collect(),
-        }
+    ) -> Result<Self> {
+        let rasters = segments_per_region
+            .iter()
+            .map(|segments| Raster::new(segments, cell_size, max_clearance))
+            .collect::<Result<_>>()?;
+        Ok(Self { cell_size, rasters })
     }
 
     /// Lower bound on the distance from `p` to the nearest segment of region `region`.
@@ -82,9 +80,9 @@ impl ClearanceField {
 }
 
 impl Raster {
-    fn new(segments: &[LineSegment], cell_size: f64, max_clearance: f64) -> Self {
+    fn new(segments: &[LineSegment], cell_size: f64, max_clearance: f64) -> Result<Self> {
         if segments.is_empty() {
-            return Self::default();
+            return Ok(Self::default());
         }
         // Any point of a cell is at most half the cell diagonal away from the cell centre, so the
         // distance from the centre minus that is a bound for the whole cell.
@@ -102,11 +100,14 @@ impl Raster {
         // The walls and seams enclose the region, so their bounding box covers all of it.
         let width = ((xmax - xmin) / cell_size).floor() as i64 + 1;
         let height = ((ymax - ymin) / cell_size).floor() as i64 + 1;
+        let len = (width * height) as usize;
+        let mut values = vec_with_room(len, "cells of a clearance field")?;
+        values.resize(len, max_clearance as f32);
         let mut raster = Self {
             origin: Point::new(xmin, ymin),
             width,
             height,
-            values: vec![max_clearance as f32; (width * height) as usize],
+            values,
         };
 
         let to_index = |v: f64, origin: f64, size: i64| {
@@ -132,7 +133,7 @@ impl Raster {
                 }
             }
         }
-        raster
+        Ok(raster)
     }
 
     /// Where the value of a cell of the raster is stored.

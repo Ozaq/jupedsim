@@ -43,7 +43,9 @@ def test_stubs_describe_the_module(capsys):
 
 def test_stubs_and_module_have_the_same_docstrings():
     stubs = ast.parse(
-        Path(native.__file__).with_name("pyjupedsim.pyi").read_text()
+        Path(native.__file__)
+        .with_name("pyjupedsim.pyi")
+        .read_text(encoding="utf-8")
     )
     documented = dict(_documented(stubs))
     assert documented
@@ -306,3 +308,28 @@ def test_forgotten_super_init_is_a_type_error(base):
             derived.build()
         else:
             _simulation(derived, native.SocialForceModelState)
+
+
+def _simulation_with_region():
+    builder = jps.GeometryBuilder()
+    region = builder.add_region(
+        boundary=[(0, 0), (10, 0), (10, 10), (0, 10)], height=0.0
+    )
+    model = jps.CollisionFreeSpeedModel()
+    return jps.Simulation(model=model, geometry=builder.build()), region
+
+
+@pytest.mark.parametrize("huge", [1e301, -1e301, 1.7e308])
+def test_huge_coordinates_of_a_target_are_an_error(huge):
+    """CGAL crashes if the difference of two coordinates overflows."""
+    simulation, region = _simulation_with_region()
+    area = [(huge, 0), (1, 0), (1, 1)]
+    with pytest.raises(jps.InvalidValueError, match="1e300"):
+        simulation.add_target(jps.Exit([(area, region)]))
+
+
+def test_the_largest_coordinates_of_a_target_work():
+    simulation, region = _simulation_with_region()
+    m = 1e300
+    area = [(-m, -m), (m, -m), (m, m), (-m, m)]
+    simulation.add_target(jps.Exit([(area, region)]))

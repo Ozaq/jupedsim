@@ -21,6 +21,10 @@ pub enum Error {
     /// bugs.
     #[error("{0}")]
     Internal(String),
+    /// There is not enough memory, e.g. for a region of many square kilometres. The allocations
+    /// whose size the input decides are checked; Rust ends the process if any other fails.
+    #[error("{0}")]
+    OutOfMemory(String),
     /// The state of an agent was accessed as the state of another model.
     #[error("bad_variant_access")]
     WrongStateType,
@@ -47,4 +51,24 @@ impl From<cgal_glue::Error> for Error {
     }
 }
 
+/// An empty vector with room for `len` elements.
+pub fn vec_with_room<T>(len: usize, what: &str) -> Result<Vec<T>> {
+    let mut vec = Vec::new();
+    vec.try_reserve_exact(len)
+        .map_err(|_| Error::OutOfMemory(format!("Not enough memory for {len} {what}")))?;
+    Ok(vec)
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn too_large_an_allocation_is_an_error() {
+        let error = vec_with_room::<u64>(usize::MAX, "cells").unwrap_err();
+        assert!(matches!(error, Error::OutOfMemory(_)));
+        assert!(vec_with_room::<u64>(10, "cells").unwrap().capacity() >= 10);
+    }
+}

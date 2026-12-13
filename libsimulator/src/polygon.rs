@@ -48,12 +48,24 @@ enum BoundedSide {
 }
 
 impl Polygon {
+    const MAX_COORDINATE: f64 = 1e300;
+
     /// A polygon given by its corners in either direction. A repeated closing point is dropped.
     pub fn new(points: &[Point]) -> Result<Self> {
         if points.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
             return Err(Error::InvalidValue(
                 "Polygon coordinates must be finite".into(),
             ));
+        }
+        // CGAL dereferences a null pointer when the difference of two coordinates overflows.
+        if points
+            .iter()
+            .any(|p| max(p.x.abs(), p.y.abs()) > Self::MAX_COORDINATE)
+        {
+            return Err(Error::InvalidValue(format!(
+                "Polygon coordinates must not be larger than {:e}",
+                Self::MAX_COORDINATE
+            )));
         }
         let ring = match points {
             [first, middle @ .., last] if (*last - *first).is_zero_length() => {

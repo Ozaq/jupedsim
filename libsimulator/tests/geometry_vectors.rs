@@ -144,7 +144,7 @@ fn describe(error: &Error) -> String {
         Error::InvalidValue(_) => "InvalidValue",
         Error::InvalidType(_) => "InvalidType",
         Error::Internal(_) => "Internal",
-        Error::WrongStateType | Error::External(_) => "External",
+        Error::OutOfMemory(_) | Error::WrongStateType | Error::External(_) => "External",
     };
     format!("{kind}: {error}").replace('\n', "|")
 }

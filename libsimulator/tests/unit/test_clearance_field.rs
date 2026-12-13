@@ -35,6 +35,7 @@ fn default_field() -> ClearanceField {
         ClearanceField::DEFAULT_CELL_SIZE,
         ClearanceField::DEFAULT_MAX_CLEARANCE,
     )
+    .unwrap()
 }
 
 fn true_clearance(segments: &[LineSegment], p: Point) -> f64 {
@@ -49,7 +50,7 @@ fn never_exceeds_the_true_distance_and_stays_close() {
     const CELL: f64 = 0.5;
     const CAP: f64 = 3.0;
     let walls = room_with_hole_walls();
-    let field = ClearanceField::new(std::slice::from_ref(&walls), CELL, CAP);
+    let field = ClearanceField::new(std::slice::from_ref(&walls), CELL, CAP).unwrap();
     let slack = 2.0 * CELL * FRAC_1_SQRT_2 + 1e-4;
 
     let mut random = Random(42);
@@ -65,7 +66,7 @@ fn never_exceeds_the_true_distance_and_stays_close() {
 #[test]
 fn is_capped_far_from_all_segments() {
     let square = square_walls((0., 0.), (100., 100.)).to_vec();
-    let field = ClearanceField::new(&[square], 0.5, 2.0);
+    let field = ClearanceField::new(&[square], 0.5, 2.0).unwrap();
     let clearance = |x, y| field.clearance(0, Point::new(x, y)).unwrap();
     assert_eq!(clearance(50., 50.), 2.0);
     assert_eq!(clearance(50., 0.1), 0.0);

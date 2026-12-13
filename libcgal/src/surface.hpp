@@ -11,6 +11,12 @@
 #include <cstdint>
 #include <memory>
 
+// The Rust side shares a Surface between threads. Only then does CGAL guard what it builds on first
+// use with a mutex.
+#ifndef CGAL_HAS_THREADS
+#error "CGAL is configured without support for threads"
+#endif
+
 namespace jupedsim::cgal_glue
 {
 struct Point3;

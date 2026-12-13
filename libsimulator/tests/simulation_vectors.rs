@@ -101,6 +101,7 @@ fn text_of(result: Result<String>) -> String {
             Error::InvalidValue(_) => "InvalidValue",
             Error::InvalidType(_) => "InvalidType",
             Error::Internal(_) => "Internal",
+            Error::OutOfMemory(_) => "OutOfMemory",
             Error::WrongStateType => "WrongStateType",
             Error::External(_) => "External",
         };

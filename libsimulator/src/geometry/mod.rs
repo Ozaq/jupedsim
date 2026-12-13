@@ -131,7 +131,7 @@ impl Geometry {
             &boundaries,
             ClearanceField::DEFAULT_CELL_SIZE,
             ClearanceField::DEFAULT_MAX_CLEARANCE,
-        );
+        )?;
         Ok(Arc::new(Self {
             id: GeometryId::unique(),
             surface,

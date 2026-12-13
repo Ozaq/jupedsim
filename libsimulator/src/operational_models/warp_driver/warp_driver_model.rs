@@ -27,7 +27,7 @@
 use super::WarpDriverModelState as State;
 use crate::{
     agent_view::{AgentStep, AgentView, NeighborView},
-    error::{Error, Result},
+    error::{Error, Result, vec_with_room},
     fmt::FmtDouble,
     generic_agent::GenericAgent,
     kernel::Vector,
@@ -752,21 +752,20 @@ impl OperationalModel for WarpDriverModel {
         // Random perturbation: small lateral offset on trajectory samples to break
         // symmetry in perfectly aligned head-on encounters where the gradient field
         // cancels by symmetry, producing no lateral avoidance.
-        let mut samples: Vec<Sample> = (0..num_samples)
-            .map(|i| {
-                let t = f64::from(i) * dt_sample;
-                let lateral_perturbation = rng.uniform_real(-0.05, 0.05);
-                Sample {
-                    r: SpaceTimePoint {
-                        x: speed * t,
-                        y: lateral_perturbation,
-                        t,
-                    },
-                    p_total: 0.0,
-                    grad_total: SpaceTimePoint::default(),
-                }
-            })
-            .collect();
+        let mut samples: Vec<Sample> = vec_with_room(num_samples as usize, "samples")?;
+        samples.extend((0..num_samples).map(|i| {
+            let t = f64::from(i) * dt_sample;
+            let lateral_perturbation = rng.uniform_real(-0.05, 0.05);
+            Sample {
+                r: SpaceTimePoint {
+                    x: speed * t,
+                    y: lateral_perturbation,
+                    t,
+                },
+                p_total: 0.0,
+                grad_total: SpaceTimePoint::default(),
+            }
+        }));
         self.perceive(current_state, effective_orient, &neighbors, &mut samples);
 
         // === Step 3: Solve - gradient descent on trajectory ===

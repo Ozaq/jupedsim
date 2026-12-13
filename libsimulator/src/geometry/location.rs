@@ -125,11 +125,6 @@ impl Location {
         })
     }
 
-    /// Whether walking straight from here arrives where `other` stands.
-    pub fn can_walk_straight_to(&self, geometry: &Geometry, other: &Self) -> Result<bool> {
-        geometry.no_geometry_between(self, other)
-    }
-
     /// Whether this location was created by `geometry`.
     pub fn belongs_to(&self, geometry: &Geometry) -> bool {
         self.geometry_id == geometry.id()
