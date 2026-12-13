@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! The operational models: how far an agent moves in a step.
+//!
+//! "How to add an operational model" in CONTRIBUTING.md explains how to write a new one, starting from
+//! the complete model in `example_model.rs`.
+//!
+//! - [`Model`] is the trait that a model implements, with the type of the state of its agents.
+//! - `model_state!` declares such a state, see `model_state.rs`.
+//! - The table in `operational_model_state.rs` lists all models.
+//! - [`OperationalModel`] is what the simulation makes of a [`Model`].
 // A model's directory and main file share its name, as in the C++.
 #![allow(clippy::module_inception)]
 
@@ -8,6 +16,8 @@ mod anticipation_velocity_model;
 mod collision_free_speed_model;
 mod collision_free_speed_model_tordeux2016;
 mod custom_model;
+#[cfg(test)]
+mod example_model;
 mod generalized_centrifugal_force_model;
 mod model_state;
 mod motivation_collision_free_speed_model;

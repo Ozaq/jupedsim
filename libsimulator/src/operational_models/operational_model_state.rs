@@ -3,6 +3,8 @@
 
 use std::fmt::{self, Display, Formatter};
 
+#[cfg(test)]
+use crate::operational_models::example_model::ExampleModelState;
 use crate::{
     error::{Error, Result},
     operational_models::{
@@ -14,19 +16,21 @@ use crate::{
 };
 
 /// Defines both enums, which have one variant per model, and what there is once per model.
+/// `$attribute` is for the `#[cfg(test)]` of the example model.
 macro_rules! operational_models {
     ($(
+        $(#[$attribute:meta])*
         $model:ident($state:ty), printed as $name:literal;
     )*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum OperationalModelType {
-            $($model,)*
+            $($(#[$attribute])* $model,)*
         }
 
         impl Display for OperationalModelType {
             fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
                 f.write_str(match self {
-                    $(Self::$model => $name,)*
+                    $($(#[$attribute])* Self::$model => $name,)*
                 })
             }
         }
@@ -34,14 +38,14 @@ macro_rules! operational_models {
         /// What an operational model knows about an agent: the state of one of the models.
         #[derive(Clone, Debug)]
         pub enum OperationalModelState {
-            $($model($state),)*
+            $($(#[$attribute])* $model($state),)*
         }
 
         impl OperationalModelState {
             /// The type of the model this state belongs to.
             pub fn model_type(&self) -> OperationalModelType {
                 match self {
-                    $(Self::$model(_) => OperationalModelType::$model,)*
+                    $($(#[$attribute])* Self::$model(_) => OperationalModelType::$model,)*
                 }
             }
         }
@@ -49,18 +53,20 @@ macro_rules! operational_models {
         impl Display for OperationalModelState {
             fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
                 match self {
-                    $(Self::$model(state) => Display::fmt(state, f),)*
+                    $($(#[$attribute])* Self::$model(state) => Display::fmt(state, f),)*
                 }
             }
         }
 
         $(
+            $(#[$attribute])*
             impl From<$state> for OperationalModelState {
                 fn from(state: $state) -> Self {
                     Self::$model(state)
                 }
             }
 
+            $(#[$attribute])*
             impl AgentState for $state {
                 fn of(state: &OperationalModelState) -> Result<&Self> {
                     match state {
@@ -70,6 +76,7 @@ macro_rules! operational_models {
                 }
             }
 
+            $(#[$attribute])*
             impl ModelState for $state {
                 const MODEL_TYPE: OperationalModelType = OperationalModelType::$model;
 
@@ -97,6 +104,8 @@ operational_models! {
     SocialForce(SocialForceModelState), printed as "SocialForceModel";
     WarpDriver(WarpDriverModelState), printed as "WarpDriverModel";
     CustomModel(CustomModelState), printed as "CustomModel";
+    #[cfg(test)]
+    Example(ExampleModelState), printed as "ExampleModel";
 }
 
 /// For code that takes the states as they are.
