@@ -46,6 +46,9 @@ simulation while it iterates.
 D4. **Perfetto SDK replaced** by a small Rust writer. 11 MB of C++ for begin/end events did not seem
 worth a second C++ dependency.
 
+D7. **One abi3 wheel** per platform (`cp312-abi3`) instead of one per Python version. Costs up to 7 % in
+call-heavy Python code, per the agent.
+
 D5. **Stubs checked in** rather than generated: pybind11-stubgen cannot type PyO3 signatures.
 
 ## Deviations from the C++
@@ -61,6 +64,11 @@ D5. **Stubs checked in** rather than generated: pybind11-stubgen cannot type PyO
 | V7 | Walls of 520 m or more exactly on a multiple of 4 m stay closed, see C10 | the C++ result is undefined behaviour and depends on the standard library |
 | V8 | `no_geometry_*` with huge finite ways (1e9) answers at once; the C++ practically hangs, see C5 | not worth reproducing |
 | V9 | `interior_point` in `libfloorfield` no longer uses `geo`'s sweep, see C13 | per the agent the same point bit for bit on 33.6 million random polygons, except where `geo` fails |
+| V10 | Wrong arguments: same exception type as before, other text (pybind11's lists the C++ signatures, ours says what was expected). Also other texts for classes without constructor and for a model that was already used | the texts are pybind11's |
+| V11 | Other exception types in corner cases: `radius=nan` in the states of social force and warp driver gives `InvalidValueError` (C++: `SimulationError`, `JupedsimInternalError`), see V5; `compute_next_state(state, None)` `InvalidTypeError`, a `TypeError`; `region(2**70)` and surrogate names `NotFoundError` (C++: `RuntimeError`); a transition description of the wrong type `TypeError` (C++: `RuntimeError`); `BoundaryIndex.query` with a location of another geometry `InvalidValueError`; using a model from its own neighbour mapper `SimulationError` | more precise, or no equivalent |
+| V12 | A forgotten `super().__init__()` is reported at first use, not at construction; `set_*_callback(None)` clears the callback (C++: later logging fails) | PyO3 |
+| V13 | `test_stubs.py` lost its list of 13 `__init__` exceptions, which were about pybind11's inherited constructor. The only change to an existing test | unused entries count as errors |
+| V14 | Trace events of lambdas are called `Simulation::agent`, not `auto Simulation::agent(GenericAgent::ID)::(anonymous class)::...` | the C++ name is an accident of the macro |
 
 C++ tests not ported, because they test C++ mechanics only: the static asserts of `kernel.hpp` and
 `CgalAccessorsExposeStorage`, the move half of `UniqueId.CanBeMovedAndCopied`,
@@ -139,3 +147,20 @@ the main session reproduced it; the others are as reported by the harness agent.
   in 3,000) and has to be resumed after that scenario; the rest of such a scenario is not compared.
 - Speed of whole simulations with 1000 agents on one thread, per the agent: Rust needs 12 % (social
   force) to 29 % (warp driver) less time than the C++. To be measured again in task 10.
+- Python bindings done (opus, 77 min, 180 tool calls, 305k tokens): 4,900 lines, `unsafe` forbidden,
+  maturin builds the package. Checked by the main session on the final build:
+  - 1433 regular Python tests pass (1407 old, 26 new), after the change in V13.
+  - The 70 slow tests pass; run on the build before the trace fix below.
+  - Golden scenarios: 45 of 53 identical. `compare` stops at the first difference, so all stored
+    arrays and log entries were compared as well: every trajectory is identical; the other 8
+    scenarios differ only in error texts and types (V10, V11) and non-finite wall queries (V5).
+  - Traces of real simulations: the bindings looked agents up again for every property, which is
+    needed for their safety but showed up as twice as many `Simulation::agent` events. Fixed by the
+    main session. Eight short runs now have the same events in the same order and nesting (one of
+    them records none). Three long ones agree up to where the C++ buffer is full.
+- Only per the agent: 10 documentation notebooks and 12 of 13 sampled V+V notebooks give the same
+  results (`rimea-4` exceeded its time limit in both builds, the others were not run); no leaks;
+  375,000 hostile calls without crash; `iterate` from Python 4 to 5 % faster, custom models 23 to
+  76 % faster, reading all attributes of a `TravelTimeGrid` 65 % slower (a copy that avoids
+  `unsafe`).
+- Not tested at all: Linux, Windows, Python 3.12 and 3.13, free-threaded Python.
