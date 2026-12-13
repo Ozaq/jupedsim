@@ -22,7 +22,7 @@ excessive_precision = "allow"
 neg_cmp_op_on_partial_ord = "allow"
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 4
 # Panics must unwind: the Python bindings turn them into exceptions.
 panic = "unwind"
