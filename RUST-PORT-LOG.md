@@ -50,7 +50,15 @@ D5. **Stubs checked in** rather than generated: pybind11-stubgen cannot type PyO
 
 ## Deviations from the C++
 
-(none yet)
+| # | Deviation | Why |
+|---|---|---|
+| V1 | Changing an agent from inside a model callback fails; the C++ allows it | `RefCell`: the agents are borrowed while models run |
+| V2 | A vertical mesh face under a query is an error; in C++ undefined behaviour | no null dereference in Rust |
+| V3 | Overloads got names: `no_geometry_along`, `reroute_to_stage`, `add_steered_agent`, ... | Rust has no overloading (core only, Python unchanged) |
+
+C++ tests not ported, because they test C++ mechanics only: the static asserts of `kernel.hpp` and
+`CgalAccessorsExposeStorage`, the move half of `UniqueId.CanBeMovedAndCopied`,
+`DoesNotSwallowArbitraryTypesImplicitly`, the `to_string`/address fallbacks of `format_any`.
 
 ## C++ findings
 
@@ -64,6 +72,7 @@ the main session reproduced it; the others are as reported by the harness agent.
 | C3 | `agents_in_range(loc, d)` practically hangs for `d` >= 1e6 or `inf`: it visits every grid cell in range | reproduced |
 | C4 | `agents_in_range(loc, -1.0)` returns agents, as the distance is squared | reproduced |
 | C5 | `step.no_geometry_between((1e9, 1e9))` does not return in useful time | to be checked |
+| C7 | `LineSegment::lot_point` is declared but not defined; `NeighborhoodSearch::remove_agent` is unused | dropped |
 | C6 | Social force, 1100 agents, dt 0.02: `move_on_surface(): path hit a wall` after 436 iterations | reproduced (same error, same iteration) |
 
 ## Journal
@@ -78,3 +87,10 @@ the main session reproduced it; the others are as reported by the harness agent.
   results. Checked independently: 36 scenarios (models, steering, queries) recorded again and
   compared, all identical.
 - Reference recording: `../rust-port-golden/cpp.npz`, not in the repository.
+- Foundation done (opus, 38 min, 133 tool calls): workspace, `cgal-glue` with the mesh, all primitives,
+  predicates, random numbers, agents, agent view, stages, decision systems; skeletons with real
+  signatures for the rest. Checked independently: 186 tests pass, 35 are ignored because they need
+  geometry or models; clippy and fmt clean. Primitives agree bit for bit with the C++ on generated
+  vectors (fixture committed; a 364 MB run by the agent found one tie-rounding difference between
+  Rust's and {fmt}'s shortest doubles, fixed).
+- Started in parallel, each in its own worktree: geometry, models, timing/tracing.
