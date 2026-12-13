@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use std::{
-    cell::{Cell, Ref, RefCell, RefMut},
     collections::{BTreeMap, HashMap},
-    sync::Arc,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
+
+use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 
 use crate::{
     agent_generations::AgentGenerations,
     agent_removal_system,
+    environment_query::Environment,
     error::{Error, Result},
     floorfield_routing_engine::{FloorfieldOptions, GridInfo, SpeedGrid, TravelTimeGrid},
     generic_agent::{AgentId, GenericAgent},
@@ -46,52 +51,73 @@ mod log_level {
 /// shared. Methods that change the simulation fail while another one of them runs, see
 /// [`Self::check_can_enter`]; those that only read may be called at any time.
 ///
-/// What a method returns by `Ref` or `RefMut` has to be dropped before the next call that changes
-/// the simulation, which fails otherwise.
+/// What a method returns by `AtomicRef` or `AtomicRefMut` has to be dropped before the next call that
+/// changes the simulation, which fails otherwise.
+///
+/// The parts are `AtomicRefCell`s, i.e. `RefCell`s that several threads may share: a model written in
+/// Python can let other threads use the simulation it is called by. None of them ever waits for
+/// another one; a part that is in use fails to borrow, as it does within one thread.
 pub struct Simulation {
-    clock: Cell<SimulationClock>,
+    clock: Mutex<SimulationClock>,
     operational_decision_system: OperationalDecisionSystem,
-    stage_manager: RefCell<StageManager>,
-    neighborhood_search: RefCell<NeighborhoodSearch>,
+    stage_manager: AtomicRefCell<StageManager>,
+    neighborhood_search: AtomicRefCell<NeighborhoodSearch>,
     geometry: Arc<Geometry>,
     /// `None` once the simulation is closed.
-    routing_engine: RefCell<Option<RoutingEngine>>,
-    agents: RefCell<AgentGenerations>,
+    routing_engine: AtomicRefCell<Option<RoutingEngine>>,
+    agents: AtomicRefCell<AgentGenerations>,
     /// Agents that reached an exit or were marked, removed at the beginning of the next iteration.
-    marked_for_removal: RefCell<Vec<RemovalRecord>>,
-    reached_targets: RefCell<Vec<TargetReachedRecord>>,
-    removals: RefCell<Vec<RemovalRecord>>,
-    routes: RefCell<HashMap<RouteId, Route>>,
+    marked_for_removal: AtomicRefCell<Vec<RemovalRecord>>,
+    reached_targets: AtomicRefCell<Vec<TargetReachedRecord>>,
+    removals: AtomicRefCell<Vec<RemovalRecord>>,
+    routes: AtomicRefCell<HashMap<RouteId, Route>>,
     /// Only named agents.
-    agent_ids_by_name: RefCell<HashMap<String, AgentId>>,
+    agent_ids_by_name: AtomicRefCell<HashMap<String, AgentId>>,
     timer: Timer,
     /// The entry point that is running and must not be re-entered, by the name its callers know it
     /// under. Entry points that change the simulation must not run while one of them does: they
     /// work on the agent containers, and some of them run callbacks of the model, which may call
     /// back into the simulation. Entry points that only read may run at any time.
-    running: Cell<Option<&'static str>>,
+    running: Mutex<Option<&'static str>>,
     /// A closed simulation rejects every entry point but `close()` and the timer's.
-    closed: Cell<bool>,
+    closed: AtomicBool,
 }
 
 /// Marks an entry point that must not be re-entered as running, for as long as it lives: until scope
 /// exit, which includes an error returned out of the iteration pipeline or out of a callback of the
 /// model.
 struct ReentrancyGuard<'a> {
-    running: &'a Cell<Option<&'static str>>,
+    running: &'a Mutex<Option<&'static str>>,
 }
 
 impl<'a> ReentrancyGuard<'a> {
-    fn new(running: &'a Cell<Option<&'static str>>, operation: &'static str) -> Self {
-        running.set(Some(operation));
-        Self { running }
+    /// Fails if another entry point is running.
+    fn new(running: &'a Mutex<Option<&'static str>>, operation: &'static str) -> Result<Self> {
+        let mut current = lock(running);
+        if let Some(current) = *current {
+            return Err(still_running(current, operation));
+        }
+        *current = Some(operation);
+        Ok(Self { running })
     }
 }
 
 impl Drop for ReentrancyGuard<'_> {
     fn drop(&mut self) {
-        self.running.set(None);
+        *lock(self.running) = None;
     }
+}
+
+/// Locks `mutex`. What the simulation keeps in one is always valid, so it does not matter whether
+/// somebody panicked while holding it.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn still_running(running: &str, operation: &str) -> Error {
+    Error::Simulation(format!(
+        "{operation} is not allowed while {running} is running"
+    ))
 }
 
 /// The pieces of `areas`, each clipped to its region.
@@ -115,15 +141,15 @@ fn closed(operation: &str) -> Error {
 /// The parts of a [`Simulation`] that change, borrowed to be changed. Never held while a callback of
 /// the model runs.
 struct Parts<'a> {
-    stage_manager: RefMut<'a, StageManager>,
-    neighborhood_search: RefMut<'a, NeighborhoodSearch>,
-    routing_engine: RefMut<'a, RoutingEngine>,
-    agents: RefMut<'a, AgentGenerations>,
-    marked_for_removal: RefMut<'a, Vec<RemovalRecord>>,
-    reached_targets: RefMut<'a, Vec<TargetReachedRecord>>,
-    removals: RefMut<'a, Vec<RemovalRecord>>,
-    routes: RefMut<'a, HashMap<RouteId, Route>>,
-    agent_ids_by_name: RefMut<'a, HashMap<String, AgentId>>,
+    stage_manager: AtomicRefMut<'a, StageManager>,
+    neighborhood_search: AtomicRefMut<'a, NeighborhoodSearch>,
+    routing_engine: AtomicRefMut<'a, RoutingEngine>,
+    agents: AtomicRefMut<'a, AgentGenerations>,
+    marked_for_removal: AtomicRefMut<'a, Vec<RemovalRecord>>,
+    reached_targets: AtomicRefMut<'a, Vec<TargetReachedRecord>>,
+    removals: AtomicRefMut<'a, Vec<RemovalRecord>>,
+    routes: AtomicRefMut<'a, HashMap<RouteId, Route>>,
+    agent_ids_by_name: AtomicRefMut<'a, HashMap<String, AgentId>>,
 }
 
 impl Parts<'_> {
@@ -241,32 +267,36 @@ impl Simulation {
         floorfield_options: FloorfieldOptions,
     ) -> Result<Self> {
         Ok(Self {
-            clock: Cell::new(SimulationClock::new(dt)),
+            clock: Mutex::new(SimulationClock::new(dt)),
             operational_decision_system: OperationalDecisionSystem::new(operational_model),
-            stage_manager: RefCell::default(),
-            neighborhood_search: RefCell::new(NeighborhoodSearch::new(
+            stage_manager: AtomicRefCell::default(),
+            neighborhood_search: AtomicRefCell::new(NeighborhoodSearch::new(
                 Self::NEIGHBORHOOD_CELL_SIZE,
             )),
-            routing_engine: RefCell::new(Some(RoutingEngine::new(
+            routing_engine: AtomicRefCell::new(Some(RoutingEngine::new(
                 Arc::clone(&geometry),
                 floorfield_options,
             )?)),
             geometry,
-            agents: RefCell::default(),
-            marked_for_removal: RefCell::default(),
-            reached_targets: RefCell::default(),
-            removals: RefCell::default(),
-            routes: RefCell::default(),
-            agent_ids_by_name: RefCell::default(),
+            agents: AtomicRefCell::default(),
+            marked_for_removal: AtomicRefCell::default(),
+            reached_targets: AtomicRefCell::default(),
+            removals: AtomicRefCell::default(),
+            routes: AtomicRefCell::default(),
+            agent_ids_by_name: AtomicRefCell::default(),
             timer: Timer::new(),
-            running: Cell::new(None),
-            closed: Cell::new(false),
+            running: Mutex::new(None),
+            closed: AtomicBool::new(false),
         })
+    }
+
+    fn now(&self) -> SimulationClock {
+        *lock(&self.clock)
     }
 
     /// Fails if the simulation is closed. Every entry point that only reads starts with this.
     fn check_open(&self, operation: &str) -> Result<()> {
-        if self.closed.get() {
+        if self.closed.load(Ordering::Acquire) {
             return Err(closed(operation));
         }
         Ok(())
@@ -276,29 +306,33 @@ impl Simulation {
     /// out of scope. Every entry point that changes the simulation starts with this, whether or not
     /// it runs callbacks itself.
     ///
-    /// Also fails, before anything changes, if the caller still holds a `Ref` to a part of the
+    /// Also fails, before anything changes, if the caller still holds an `AtomicRef` to a part of the
     /// simulation.
     fn enter(&self, operation: &'static str) -> Result<ReentrancyGuard<'_>> {
         self.check_can_enter(operation)?;
         drop(self.parts(operation)?);
-        Ok(ReentrancyGuard::new(&self.running, operation))
+        ReentrancyGuard::new(&self.running, operation)
     }
 
     /// Why a part of the simulation that is borrowed already cannot be borrowed for `operation`.
     fn in_use(&self, operation: &str) -> Error {
-        Error::Simulation(match self.running.get() {
-            Some(running) if running != operation => {
-                format!("{operation} is not allowed while {running} is running")
-            }
-            _ => format!("{operation} is not allowed while data of the simulation is borrowed"),
-        })
+        match *lock(&self.running) {
+            Some(running) if running != operation => still_running(running, operation),
+            _ => Error::Simulation(format!(
+                "{operation} is not allowed while data of the simulation is borrowed"
+            )),
+        }
     }
 
-    fn read<'a, T>(&self, part: &'a RefCell<T>, operation: &str) -> Result<Ref<'a, T>> {
+    fn read<'a, T>(&self, part: &'a AtomicRefCell<T>, operation: &str) -> Result<AtomicRef<'a, T>> {
         part.try_borrow().map_err(|_| self.in_use(operation))
     }
 
-    fn change<'a, T>(&self, part: &'a RefCell<T>, operation: &str) -> Result<RefMut<'a, T>> {
+    fn change<'a, T>(
+        &self,
+        part: &'a AtomicRefCell<T>,
+        operation: &str,
+    ) -> Result<AtomicRefMut<'a, T>> {
         part.try_borrow_mut().map_err(|_| self.in_use(operation))
     }
 
@@ -307,8 +341,8 @@ impl Simulation {
         Ok(Parts {
             stage_manager: self.change(&self.stage_manager, operation)?,
             neighborhood_search: self.change(&self.neighborhood_search, operation)?,
-            routing_engine: RefMut::filter_map(routing_engine, Option::as_mut)
-                .map_err(|_| closed(operation))?,
+            routing_engine: AtomicRefMut::filter_map(routing_engine, Option::as_mut)
+                .ok_or_else(|| closed(operation))?,
             agents: self.change(&self.agents, operation)?,
             marked_for_removal: self.change(&self.marked_for_removal, operation)?,
             reached_targets: self.change(&self.reached_targets, operation)?,
@@ -318,9 +352,9 @@ impl Simulation {
         })
     }
 
-    fn routing_engine(&self, operation: &str) -> Result<Ref<'_, RoutingEngine>> {
-        Ref::filter_map(self.read(&self.routing_engine, operation)?, Option::as_ref)
-            .map_err(|_| closed(operation))
+    fn routing_engine(&self, operation: &str) -> Result<AtomicRef<'_, RoutingEngine>> {
+        AtomicRef::filter_map(self.read(&self.routing_engine, operation)?, Option::as_ref)
+            .ok_or_else(|| closed(operation))
     }
 
     /// Fails if the geometry has no region `region_id`.
@@ -392,12 +426,10 @@ impl Simulation {
 
     /// Fails if an entry point that must not be re-entered is running.
     pub fn check_not_running(&self, operation: &str) -> Result<()> {
-        if let Some(running) = self.running.get() {
-            return Err(Error::Simulation(format!(
-                "{operation} is not allowed while {running} is running"
-            )));
+        match *lock(&self.running) {
+            Some(running) => Err(still_running(running, operation)),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Fails if the simulation is closed, or if an entry point that must not be re-entered is
@@ -410,7 +442,7 @@ impl Simulation {
 
     pub fn clock(&self) -> Result<SimulationClock> {
         self.check_open("clock")?;
-        Ok(self.clock.get())
+        Ok(self.now())
     }
 
     pub fn set_tracing(&self, on: bool) -> Result<()> {
@@ -436,9 +468,11 @@ impl Simulation {
                 .scoped_timer_and_trace("Operational Decision System", log_level::GENERAL);
             self.move_agents()?;
         }
-        let mut clock = self.clock.get();
-        clock.advance();
-        self.clock.set(clock);
+        let clock = {
+            let mut clock = lock(&self.clock);
+            clock.advance();
+            *clock
+        };
 
         let _timer = self
             .timer
@@ -494,7 +528,7 @@ impl Simulation {
         let mut next = self.change(&self.agents, "iterate")?.take_next();
         // The model may call back: only shared borrows from here on.
         let moved = self.operational_decision_system.compute_next(
-            self.clock.get().dt(),
+            self.now().dt(),
             &*self.read(&self.neighborhood_search, "iterate")?,
             &self.geometry,
             &*self.read(&self.agents, "iterate")?,
@@ -522,10 +556,9 @@ impl Simulation {
     /// Closes the simulation freeing memory. Every entry point (except timer's) fails afterwards.
     /// Closing twice is fine, closing from within an operation is not.
     pub fn close(&self) -> Result<()> {
-        self.check_not_running("close")?;
+        let _guard = ReentrancyGuard::new(&self.running, "close")?;
         let mut routing_engine = self.change(&self.routing_engine, "close")?;
-        let _guard = ReentrancyGuard::new(&self.running, "close");
-        self.closed.set(true);
+        self.closed.store(true, Ordering::Release);
         *routing_engine = None;
         Ok(())
     }
@@ -587,7 +620,7 @@ impl Simulation {
             parts.marked_for_removal.push(RemovalRecord {
                 agent_id: id,
                 exit: None,
-                time: self.clock.get().elapsed_time(),
+                time: self.now().elapsed_time(),
             });
         }
         Ok(())
@@ -612,17 +645,17 @@ impl Simulation {
 
     pub fn elapsed_time(&self) -> Result<f64> {
         self.check_open("elapsed_time")?;
-        Ok(self.clock.get().elapsed_time())
+        Ok(self.now().elapsed_time())
     }
 
     pub fn dt(&self) -> Result<f64> {
         self.check_open("dt")?;
-        Ok(self.clock.get().dt())
+        Ok(self.now().dt())
     }
 
     pub fn iteration(&self) -> Result<u64> {
         self.check_open("iteration")?;
-        Ok(self.clock.get().iteration())
+        Ok(self.now().iteration())
     }
 
     /// Lets the agent follow `route_id`, from `first_stage` on, or from where the route's first
@@ -764,7 +797,7 @@ impl Simulation {
         let mut parts = self.parts("add_agent")?;
         let stage_id = parts.first_stage(route_id, first_stage)?;
         follow(&mut agent, route_id, stage_id, &mut parts.stage_manager)?;
-        parts.emplace_agent(agent, self.clock.get().elapsed_time())
+        parts.emplace_agent(agent, self.now().elapsed_time())
     }
 
     /// Adds an agent at `location` that is steered to `steer_to`. For `name` see
@@ -788,7 +821,7 @@ impl Simulation {
         agent.current_target = RoutingTarget::Location(*steer_to);
         self.admit(&mut agent)?;
         self.parts("add_agent")?
-            .emplace_agent(agent, self.clock.get().elapsed_time())
+            .emplace_agent(agent, self.now().elapsed_time())
     }
 
     /// The agent named `name`, if there is one; never one for the empty name.
@@ -810,26 +843,38 @@ impl Simulation {
         Ok(self.read(&self.agents, "has_agent")?.find(id).is_some())
     }
 
-    pub fn agent(&self, id: AgentId) -> Result<Ref<'_, GenericAgent>> {
+    pub fn agent(&self, id: AgentId) -> Result<AtomicRef<'_, GenericAgent>> {
         self.check_open("agent")?;
         let _event = tracing::event("Simulation::agent");
         let agents = self.read(&self.agents, "agent")?;
-        Ref::filter_map(agents, |agents| agents.find(id)).map_err(|_| unknown_agent(id))
+        AtomicRef::filter_map(agents, |agents| agents.find(id)).ok_or_else(|| unknown_agent(id))
+    }
+
+    /// What the models see of the simulation. May be asked for at any time, also by a model while it
+    /// runs: a model that cannot keep the view it was called with, as one written in Python, makes
+    /// its own from this and the agent.
+    pub fn environment(&self) -> Result<Environment<'_>> {
+        Ok(Environment::new(
+            &self.geometry,
+            self.read(&self.neighborhood_search, "environment")?,
+            self.read(&self.agents, "environment")?,
+        ))
     }
 
     /// The agent, to change its state. Fails while a model runs.
-    pub fn agent_mut(&self, id: AgentId) -> Result<RefMut<'_, GenericAgent>> {
+    pub fn agent_mut(&self, id: AgentId) -> Result<AtomicRefMut<'_, GenericAgent>> {
         self.check_open("agent")?;
         let _event = tracing::event("Simulation::agent");
         let agents = self.change(&self.agents, "agent")?;
-        RefMut::filter_map(agents, |agents| agents.find_mut(id)).map_err(|_| unknown_agent(id))
+        AtomicRefMut::filter_map(agents, |agents| agents.find_mut(id))
+            .ok_or_else(|| unknown_agent(id))
     }
 
     /// All agents, by ascending id.
-    pub fn agents(&self) -> Result<Ref<'_, [GenericAgent]>> {
+    pub fn agents(&self) -> Result<AtomicRef<'_, [GenericAgent]>> {
         self.check_open("agents")?;
         let agents = self.read(&self.agents, "agents")?;
-        Ok(Ref::map(agents, AgentGenerations::current))
+        Ok(AtomicRef::map(agents, AgentGenerations::current))
     }
 
     pub fn model_type(&self) -> Result<OperationalModelType> {
@@ -837,13 +882,13 @@ impl Simulation {
         Ok(self.operational_decision_system.model_type())
     }
 
-    pub fn stage(&self, id: StageId) -> Result<Ref<'_, Stage>> {
+    pub fn stage(&self, id: StageId) -> Result<AtomicRef<'_, Stage>> {
         self.check_open("target")?;
-        // The error says more than the `None` that `Ref::filter_map` takes.
+        // The error says more than the `None` that `AtomicRef::filter_map` takes.
         let stage_manager = self.read(&self.stage_manager, "target")?;
         stage_manager.stage(id)?;
-        Ref::filter_map(stage_manager, |stages| stages.stage(id).ok())
-            .map_err(|_| Error::NotFound(format!("Unknown target id {id}.")))
+        AtomicRef::filter_map(stage_manager, |stages| stages.stage(id).ok())
+            .ok_or_else(|| Error::NotFound(format!("Unknown target id {id}.")))
     }
 
     /// Ids of all stages, in ascending order.
@@ -853,10 +898,10 @@ impl Simulation {
         Ok(stage_manager.stages().map(|stage| stage.id).collect())
     }
 
-    pub fn route(&self, id: RouteId) -> Result<Ref<'_, Route>> {
+    pub fn route(&self, id: RouteId) -> Result<AtomicRef<'_, Route>> {
         self.check_open("route")?;
         let routes = self.read(&self.routes, "route")?;
-        Ref::filter_map(routes, |routes| routes.get(&id)).map_err(|_| unknown_route(id))
+        AtomicRef::filter_map(routes, |routes| routes.get(&id)).ok_or_else(|| unknown_route(id))
     }
 
     /// Ids of all routes, in ascending order.

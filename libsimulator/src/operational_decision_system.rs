@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::cell::{Ref, RefCell};
+use atomic_refcell::{AtomicRef, AtomicRefCell};
 
 use crate::{
     agent_generations::AgentGenerations,
@@ -17,7 +17,7 @@ use crate::{
 pub struct OperationalDecisionSystem {
     /// Borrowed exclusively only while it seeds a state. No method that seeds or steps is entered
     /// from within another one, see `Simulation`.
-    model: RefCell<Box<dyn OperationalModel>>,
+    model: AtomicRefCell<Box<dyn OperationalModel>>,
     model_type: OperationalModelType,
 }
 
@@ -25,7 +25,7 @@ impl OperationalDecisionSystem {
     pub fn new(model: Box<dyn OperationalModel>) -> Self {
         Self {
             model_type: model.model_type(),
-            model: RefCell::new(model),
+            model: AtomicRefCell::new(model),
         }
     }
 
@@ -92,7 +92,7 @@ impl OperationalDecisionSystem {
         model.seed_agent_state(state)
     }
 
-    fn model(&self, operation: &str) -> Result<Ref<'_, Box<dyn OperationalModel>>> {
+    fn model(&self, operation: &str) -> Result<AtomicRef<'_, Box<dyn OperationalModel>>> {
         self.model.try_borrow().map_err(|_| in_use(operation))
     }
 }

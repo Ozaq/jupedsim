@@ -2,8 +2,11 @@
 //! Named timers, optionally paired with trace events.
 
 use std::{
-    cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicI32, Ordering},
+    },
     time::Instant,
 };
 
@@ -47,13 +50,13 @@ impl TimerEntry {
 }
 
 /// Named timers. Its methods take `&self`, as timers nest: one is running while others are started.
-/// None of them holds a borrow of the entries across a call into foreign code, and the guards of
-/// [`Timer::scoped_timer_probe`] only borrow when they start and stop.
+/// None of them holds the lock of the entries across a call into foreign code, and the guards of
+/// [`Timer::scoped_timer_probe`] only take it when they start and stop.
 #[derive(Debug, Default)]
 pub struct Timer {
     /// Timer probes with a log level higher than this will not be active and will not record time.
-    log_level: Cell<i32>,
-    entries: RefCell<HashMap<String, TimerEntry>>,
+    log_level: AtomicI32,
+    entries: Mutex<HashMap<String, TimerEntry>>,
 }
 
 /// Stops a timer probe when it goes out of scope, see [`Timer::scoped_timer_probe`].
@@ -87,14 +90,19 @@ impl Timer {
         Self::default()
     }
 
+    /// The entries stay valid even if somebody panicked while holding the lock.
+    fn entries(&self) -> MutexGuard<'_, HashMap<String, TimerEntry>> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Starts the timer probe with the given name and log level, and stops it when the guard
-    /// returned goes out of scope. The guard does not borrow the entries in between.
+    /// returned goes out of scope. The guard does not lock the entries in between.
     pub fn scoped_timer_probe(
         &self,
         name: &'static str,
         log_level: i32,
     ) -> ScopedTimerProbeGuard<'_> {
-        let active = log_level <= self.log_level.get();
+        let active = log_level <= self.log_level();
         if active {
             self.push_timer_probe(name, log_level);
         }
@@ -123,10 +131,10 @@ impl Timer {
     /// and will not record time.
     /// If a timer probe with the same name is already running, this function does nothing.
     pub fn push_timer_probe(&self, name: &str, log_level: i32) {
-        if log_level > self.log_level.get() {
+        if log_level > self.log_level() {
             return;
         }
-        let mut entries = self.entries.borrow_mut();
+        let mut entries = self.entries();
         match entries.get_mut(name) {
             Some(entry) => entry.start(),
             None => {
@@ -142,7 +150,7 @@ impl Timer {
     /// Upon stopping the timer probe, its duration is updated with the time elapsed since it was
     /// started.
     pub fn pop_timer_probe(&self, name: &str) {
-        if let Some(entry) = self.entries.borrow_mut().get_mut(name) {
+        if let Some(entry) = self.entries().get_mut(name) {
             entry.stop();
         }
     }
@@ -150,8 +158,7 @@ impl Timer {
     /// The duration of the timer probe in microseconds. If it is still running, the duration until
     /// now; if it does not exist, 0.
     pub fn duration(&self, name: &str) -> u64 {
-        self.entries
-            .borrow()
+        self.entries()
             .get(name)
             .map_or(0, TimerEntry::duration_in_microseconds)
     }
@@ -159,8 +166,7 @@ impl Timer {
     /// The durations of all timer probes in microseconds, by name, see [`Self::duration`].
     /// PST: I choose a map here so that we always have the same order of entries when printing them.
     pub fn durations(&self) -> BTreeMap<String, u64> {
-        self.entries
-            .borrow()
+        self.entries()
             .iter()
             .map(|(name, entry)| (name.clone(), entry.duration_in_microseconds()))
             .collect()
@@ -169,11 +175,11 @@ impl Timer {
     /// Sets the log level for the timer. Timer probes with a log level higher than the set log level
     /// will not be active and will not record time.
     pub fn set_log_level(&self, level: i32) {
-        self.log_level.set(level);
+        self.log_level.store(level, Ordering::Relaxed);
     }
 
     pub fn log_level(&self) -> i32 {
-        self.log_level.get()
+        self.log_level.load(Ordering::Relaxed)
     }
 }
 

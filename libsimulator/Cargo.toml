@@ -33,6 +33,7 @@ path = "tests/simulation_vectors.rs"
 workspace = true
 
 [dependencies]
+atomic_refcell = "0.1"
 cgal-glue = { path = "../libcgal" }
 floorfield = { path = "../libfloorfield" }
 robust = "1.2"

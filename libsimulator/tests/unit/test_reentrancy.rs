@@ -11,6 +11,7 @@ use std::{
 
 use simulator::{
     Error, Result,
+    agent_view::AgentView,
     generic_agent::AgentId,
     kernel::{Point, Vector},
     logger::{self, Level},
@@ -153,6 +154,10 @@ fn read_everything(world: &World) -> Vec<&'static str> {
     assert_eq!(sim.custom_speed_fields(world.stage).unwrap().len(), 1);
     assert!(!sim.has_custom_speed_field(world.stage, room).unwrap());
     sim.geo().unwrap();
+    let surroundings = sim.environment().unwrap();
+    let agent = sim.agent(first).unwrap();
+    let view = AgentView::new(surroundings.query(), &agent);
+    assert_eq!(view.other_agents_in_range(2.0).unwrap().len(), 1);
     sim.push_timer("callback", 0);
     sim.pop_timer("callback");
     sim.set_timer_log_level(0);
@@ -184,6 +189,7 @@ fn read_everything(world: &World) -> Vec<&'static str> {
         "custom_speed_fields",
         "has_custom_speed_field",
         "geo",
+        "environment",
         "push_timer",
         "pop_timer",
         "set_timer_log_level",
@@ -460,7 +466,7 @@ fn changing_fails_while_the_caller_holds_a_part_of_the_simulation() {
 #[test]
 fn a_part_kept_by_the_model_is_an_error() {
     thread_local! {
-        static KEPT: RefCell<Option<std::cell::Ref<'static, simulator::generic_agent::GenericAgent>>> =
+        static KEPT: RefCell<Option<atomic_refcell::AtomicRef<'static, simulator::generic_agent::GenericAgent>>> =
             const { RefCell::new(None) };
     }
     // Only a simulation that is never dropped can be borrowed from for that long.

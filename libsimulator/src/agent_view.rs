@@ -45,6 +45,13 @@ pub struct NeighborView<'a> {
     location: &'a Location,
 }
 
+impl<'a> NeighborView<'a> {
+    /// Where the neighbor stands. Not for models, but for those who implement views of their own.
+    pub fn location(&self) -> &'a Location {
+        self.location
+    }
+}
+
 /// A wall segment as seen from the agent that asked for it. It carries what agents typically
 /// use/compute to avoid repetitions plus harmonizes computation.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -146,6 +153,12 @@ impl<'a> AgentView<'a> {
             agent,
             neighbor_state_mapper: None,
         }
+    }
+
+    /// The agent this is the view of. Not for models, but for those who implement views of their
+    /// own.
+    pub fn agent(&self) -> &'a GenericAgent {
+        self.agent
     }
 
     /// All agents within `radius`, excluding this agent.

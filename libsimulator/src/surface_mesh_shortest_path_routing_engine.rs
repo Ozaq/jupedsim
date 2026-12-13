@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use cgal_glue::{
     ShortestPathTree,
@@ -23,8 +23,9 @@ use crate::{
 pub struct SurfaceMeshShortestPathRoutingEngine {
     geometry: Arc<Geometry>,
     wall_clearance: f64,
-    /// The tree last built by `trace`, and its target.
-    last_tree: Option<(Point3, ShortestPathTree)>,
+    /// The tree last built by `trace`, and its target. Never locked: a tree may not be used by
+    /// several threads at once, and the mutex lets the compiler see that it is not.
+    last_tree: Mutex<Option<(Point3, ShortestPathTree)>>,
 }
 
 /// A point of a path.
@@ -49,7 +50,7 @@ impl SurfaceMeshShortestPathRoutingEngine {
         Ok(Self {
             geometry,
             wall_clearance,
-            last_tree: None,
+            last_tree: Mutex::new(None),
         })
     }
 
@@ -99,15 +100,20 @@ impl SurfaceMeshShortestPathRoutingEngine {
 
     fn trace(&mut self, source: Point3, target: Point3) -> Result<Vec<Step>> {
         let source = self.on_surface(source, "source")?;
-        let last_tree = self.last_tree.take().filter(|(last, _)| *last == target);
-        let (_, tree) = match last_tree {
-            Some(last) => self.last_tree.insert(last),
+        let slot = self.last_tree.get_mut();
+        let last_tree = slot.unwrap_or_else(PoisonError::into_inner).take();
+        let last_tree = match last_tree.filter(|(last, _)| *last == target) {
+            Some(last) => last,
             None => {
                 let below = self.on_surface(target, "target")?;
                 let tree = ShortestPathTree::new(self.geometry.surface(), below)?;
-                self.last_tree.insert((target, tree))
+                (target, tree)
             }
         };
+        let slot = self.last_tree.get_mut();
+        let (_, tree) = slot
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(last_tree);
 
         let mesh = self.geometry.mesh();
         let path = tree.trace(source)?;

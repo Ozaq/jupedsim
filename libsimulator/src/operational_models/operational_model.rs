@@ -115,7 +115,8 @@ pub(super) fn validate_limited_overlap(
     Ok(())
 }
 
-pub trait OperationalModel: Send {
+/// `Sync`, as a simulation may be shared by several threads.
+pub trait OperationalModel: Send + Sync {
     fn model_type(&self) -> OperationalModelType;
 
     /// Computes the agent's model state for the next iteration and returns how far it wants to

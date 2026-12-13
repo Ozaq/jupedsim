@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use atomic_refcell::AtomicRef;
+
 use crate::{
+    agent_generations::AgentGenerations,
     error::Result,
     generic_agent::GenericAgent,
     geometry::{Geometry, Location, Walk},
@@ -79,5 +82,36 @@ impl<'a> EnvironmentQuery<'a> {
 
     pub fn wall_along(&self, who: &Location, direction: Vector) -> Result<Option<LineSegment>> {
         who.wall_along(self.geometry, direction)
+    }
+}
+
+/// The surroundings of the agents, see
+/// [`Simulation::environment`](crate::simulation::Simulation::environment). Has to be dropped before the next
+/// call that changes the simulation.
+pub struct Environment<'a> {
+    geometry: &'a Geometry,
+    neighborhood_search: AtomicRef<'a, NeighborhoodSearch>,
+    agents: AtomicRef<'a, AgentGenerations>,
+}
+
+impl<'a> Environment<'a> {
+    pub(crate) fn new(
+        geometry: &'a Geometry,
+        neighborhood_search: AtomicRef<'a, NeighborhoodSearch>,
+        agents: AtomicRef<'a, AgentGenerations>,
+    ) -> Self {
+        Self {
+            geometry,
+            neighborhood_search,
+            agents,
+        }
+    }
+
+    pub fn query(&self) -> EnvironmentQuery<'_> {
+        EnvironmentQuery::new(
+            self.geometry,
+            &self.neighborhood_search,
+            self.agents.current(),
+        )
     }
 }
