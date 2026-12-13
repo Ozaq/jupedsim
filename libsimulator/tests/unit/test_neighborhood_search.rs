@@ -135,7 +135,6 @@ fn a_search_without_limit_visits_the_same_cells_in_the_same_order() {
         let items = neighborhood.in_range(&items, Point::new(-1.0, 0.0), radius);
         items.into_iter().map(|item| item.2).collect()
     };
-    // Two cells apart, with and without looking up every cell on the way.
     assert_eq!(found(180.0), [1, 4]);
     assert_eq!(found(200.0), [1, 4]);
     assert_eq!(found(402.0), [1, 4, 2, 0]);
@@ -143,4 +142,29 @@ fn a_search_without_limit_visits_the_same_cells_in_the_same_order() {
         assert_eq!(found(radius), [3, 1, 4, 2, 0], "{radius}");
     }
     assert_eq!(found(f64::NAN), []);
+}
+
+/// Adds items one by one in an order that inserts new columns and rows everywhere.
+#[test]
+fn adding_items_one_by_one_gives_the_same_grid_as_building_it() {
+    let items: Vec<ValueWithPos> = (0..300)
+        .map(|i| {
+            let (x, y) = ((i * 37) % 101, (i * 53) % 89);
+            ValueWithPos(f64::from(x) / 4.0 - 12.0, f64::from(y) / 4.0 - 11.0, i)
+        })
+        .collect();
+    let mut added = NeighborhoodSearch::new(2.2);
+    let mut built = NeighborhoodSearch::new(2.2);
+    for count in 1..=items.len() {
+        let items = &items[..count];
+        added.add_last(items);
+        built.update(items);
+        for center in [Point::ORIGIN, Point::new(7.0, -3.0)] {
+            let found = |search: &NeighborhoodSearch| -> Vec<i32> {
+                let items = search.in_range(items, center, 5.0);
+                items.into_iter().map(|item| item.2).collect()
+            };
+            assert_eq!(found(&added), found(&built), "{count}");
+        }
+    }
 }
