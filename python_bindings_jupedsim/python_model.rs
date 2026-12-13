@@ -5,7 +5,12 @@ use std::{
     sync::{Arc, OnceLock, Weak},
 };
 
-use pyo3::{exceptions::PyValueError, intern, prelude::*, types::PyTuple};
+use pyo3::{
+    exceptions::{PyTypeError, PyValueError},
+    intern,
+    prelude::*,
+    types::PyTuple,
+};
 use simulator::{
     Error,
     agent_view::{AgentStep, AgentView},
@@ -21,11 +26,11 @@ use simulator::{
 use crate::{
     agent_view::{PyAgentStep, PyAgentView},
     callback_views::Callback,
-    class::add_class,
+    class::{add_class, new_like},
     conversion::{Arg, Load, Numbers, describe, xy},
     errors::{call, from_exception, invalid_type, invalid_value},
     late::Late,
-    operational_model_state::{own_state_to_python, python_state},
+    operational_model_state::{custom_state, own_state_to_python, python_state},
 };
 
 /// The state of an agent of a model written in Python: any object. Copies share it.
@@ -54,9 +59,35 @@ impl SimulationLink {
 }
 
 /// A `jupedsim.CustomOperationalModel`, for the simulator.
-struct PythonModel {
+pub struct PythonModel {
     model: Py<PyAny>,
     simulation: SimulationLink,
+}
+
+impl PythonModel {
+    /// The model of a fork, which `simulation` will lead to, whose agents are `agents`. The model and
+    /// the states of the agents may refer to each other, so `copy` gets all of them at once, as
+    /// `(model, states)`, and returns their copies in the same way.
+    pub fn fork_with(
+        &self,
+        agents: &mut [GenericAgent],
+        copy: &Bound<'_, PyAny>,
+        simulation: &SimulationLink,
+    ) -> PyResult<Self> {
+        let states = agents.iter().map(|agent| python_state(&agent.state));
+        let states: Vec<&Py<PyAny>> = states
+            .map(|state| state.map(|state| &state.0))
+            .collect::<PyResult<_>>()?;
+        let copied = copy.call1(((&self.model, states),))?;
+        let (model, states): (Py<PyAny>, Vec<Py<PyAny>>) = copied.extract()?;
+        for (agent, state) in agents.iter_mut().zip(states) {
+            agent.state = custom_state(state);
+        }
+        Ok(Self {
+            model,
+            simulation: simulation.clone(),
+        })
+    }
 }
 
 // Not a `Model`, which can always be cloned: a copy needs to know the simulation it belongs to.
@@ -280,6 +311,22 @@ fn check_type(
 
 #[pymethods]
 impl PyOperationalModel {
+    // For a custom model that delegates to this one: a fork of its simulation needs a copy that hands
+    // out the same streams of random numbers.
+    fn __deepcopy__<'py>(
+        slf: &Bound<'py, Self>,
+        memo: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, Self>> {
+        let model = slf.get().0.read(|model| match model {
+            HeldModel::BuiltIn(model) => Ok(HeldModel::BuiltIn(call(|| model.fork())?)),
+            HeldModel::Python(_) => Err(PyTypeError::new_err("cannot copy a _PythonModel")),
+            HeldModel::Consumed => Ok(HeldModel::Consumed),
+        })?;
+        let copy = new_like(slf, memo)?;
+        copy.get().0.set(model)?;
+        Ok(copy)
+    }
+
     /// Run this model for one step.
     ///
     /// Lets a custom model delegate to a built-in one. The agent's stored

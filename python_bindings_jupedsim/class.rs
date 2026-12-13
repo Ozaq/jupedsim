@@ -2,6 +2,24 @@
 
 use pyo3::{PyClass, prelude::*, types::PyMappingProxy};
 
+/// For `__deepcopy__` of a class that users may derive from: a new object of the type of `object`, with
+/// copies of the attributes that a derived class adds. What `__init__` sets is missing.
+pub fn new_like<'py, T: PyClass>(
+    object: &Bound<'py, T>,
+    memo: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, T>> {
+    let object = object.as_any();
+    let class = object.get_type();
+    let copy = class.call_method1("__new__", (&class,))?;
+    if let Some(attributes) = object.getattr_opt("__dict__")? {
+        let deepcopy = object.py().import("copy")?.getattr("deepcopy")?;
+        let copied = deepcopy.call1((attributes, memo))?;
+        copy.getattr("__dict__")?
+            .call_method1("update", (copied,))?;
+    }
+    Ok(copy.cast_into()?)
+}
+
 /// Adds the class `T` to the module. Users can assign to its attributes `writable`.
 ///
 /// Its attributes become what they are in classes written in Python: `property` objects, which users

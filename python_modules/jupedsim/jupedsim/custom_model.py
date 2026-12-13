@@ -50,6 +50,14 @@ class CustomOperationalModel(ABC):
         ``mark_agent_for_removal``, ``add_target``, ``add_route``,
         ``agent.reroute``) from within a callback raises
         :class:`~jupedsim.SimulationError`.
+
+    :meth:`Simulation.fork() <jupedsim.Simulation.fork>` copies the model and
+    the states of all agents with :func:`copy.deepcopy`, so attributes such as
+    a random number generator do not depend on each other afterwards. Global
+    variables and attributes of the class stay shared. A reference to the
+    simulation or to an agent, route or target of it becomes one to the copy.
+    Define ``__deepcopy__`` in a class to copy it in another way, e.g. to share
+    large data that never changes.
     """
 
     @abstractmethod
