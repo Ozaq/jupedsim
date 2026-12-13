@@ -213,4 +213,8 @@ fn seams_let_through_what_lies_behind() {
             .unwrap()
             .is_empty()
     );
+    for bad in [f64::INFINITY, f64::NAN] {
+        assert!(visible_wall_parts(&scene, [0., 0.], 0, bad).is_err());
+        assert!(visible_wall_parts(&scene, [bad, 0.], 0, 1.).is_err());
+    }
 }

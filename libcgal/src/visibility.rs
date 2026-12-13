@@ -63,6 +63,7 @@ pub use ffi::{Scene, Seam, Segment, WallPart};
 /// reach further than `maximum_distance`, and may come in several parts that touch or overlap.
 ///
 /// The scene has to hold all walls and seams that come as close to `point` as `maximum_distance`.
+/// Fails if `point` or `maximum_distance` is not finite.
 pub fn visible_wall_parts(
     scene: &Scene,
     point: [f64; 2],

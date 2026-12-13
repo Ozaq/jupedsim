@@ -17,6 +17,10 @@ path = "tests/unit/main.rs"
 name = "reference_vectors"
 path = "tests/reference_vectors.rs"
 
+[[test]]
+name = "geometry_vectors"
+path = "tests/geometry_vectors.rs"
+
 [lints]
 workspace = true
 

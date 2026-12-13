@@ -7,6 +7,7 @@ use cgal_glue::{Surface, polygon::clip, surface::FaceHit};
 
 use crate::{
     error::{Error, Result},
+    fmt::FmtDouble,
     geometric_functions::intersects,
     id_and_name::id_and_name,
     kernel::{Point, Point3, Vector, distance},
@@ -271,11 +272,18 @@ impl Geometry {
 
     /// The wall segments within `distance` of `who` that `who` can see, each clipped to that
     /// distance. Sight lines cross region seams.
+    /// Fails if `distance` is not finite: CGAL does not survive that.
     pub fn line_segments_in_range(
         &self,
         who: &Location,
         distance: f64,
     ) -> Result<Vec<LineSegment>> {
+        if !distance.is_finite() {
+            return Err(Error::InvalidValue(format!(
+                "The distance to look for walls must be finite, got {}.",
+                FmtDouble(distance)
+            )));
+        }
         // No wall of the region within reach, and no seam that could open a view onto others.
         if self.clearance(who)? > distance {
             return Ok(Vec::new());
@@ -307,6 +315,13 @@ impl Geometry {
     /// The region the straight step `direction`, taken from `who`, leads to. `None` if it hits a
     /// wall.
     fn region_reached(&self, who: &Location, direction: Vector) -> Result<Option<usize>> {
+        if !(direction.x.is_finite() && direction.y.is_finite()) {
+            return Err(Error::InvalidValue(format!(
+                "The way to look for walls must be finite, got ({}, {}).",
+                FmtDouble(direction.x),
+                FmtDouble(direction.y)
+            )));
+        }
         let chord = LineSegment::new(who.xy(), who.xy() + direction);
         let region = &self.region_graph[who.region()];
         let crosses_seam = region

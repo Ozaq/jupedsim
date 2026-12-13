@@ -12,6 +12,7 @@ use robust::{Coord, Coord3D};
 use crate::{
     kernel::{Point, Point3},
     line_segment::LineSegment,
+    mathematics::max,
 };
 
 /// How three points turn, or on which side of a line a point lies.
@@ -48,8 +49,9 @@ pub fn orientation(p: Point, q: Point, r: Point) -> Orientation {
     let pq = q - p;
     let pr = r - p;
     let det = pq.determinant(pr);
-    let max_x = pq.x.abs().max(pr.x.abs());
-    let max_y = pq.y.abs().max(pr.y.abs());
+    // Unlike `f64::max`, this treats NaN as CGAL does.
+    let max_x = max(pq.x.abs(), pr.x.abs());
+    let max_y = max(pq.y.abs(), pr.y.abs());
     let (lower, upper) = if max_x > max_y {
         (max_y, max_x)
     } else {

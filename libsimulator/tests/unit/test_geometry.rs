@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 use simulator::{
+    error::Error,
     geometry::{AreaPiece, Geometry, Location, NEAR_Z_TOLERANCE},
     kernel::{Point, Point3, Vector},
     line_segment::LineSegment,
@@ -482,4 +483,50 @@ fn rejected_outside_boundary() {
         .geometry
         .clip_to_region(&area((12., 2.), (14., 4.)), room.room_id);
     assert!(result.unwrap_err().is_simulation_error());
+}
+
+/// CGAL crashes on the former, and the latter need not terminate.
+#[test]
+fn looking_for_walls_rejects_what_is_not_finite() {
+    let geometry = rectangle((0., 0.), (10., 10.)).geometry;
+    let who = geometry.get_location(Point::new(5.0, 5.0), 0).unwrap();
+    for bad in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        let walls = geometry.line_segments_in_range(&who, bad);
+        assert!(matches!(walls, Err(Error::InvalidValue(_))), "{bad}");
+        for way in [Vector::new(bad, 0.0), Vector::new(0.0, bad)] {
+            let is_clear = geometry.no_geometry_along(&who, way);
+            assert!(matches!(is_clear, Err(Error::InvalidValue(_))), "{way:?}");
+        }
+    }
+    assert_eq!(
+        geometry
+            .line_segments_in_range(&who, f64::INFINITY)
+            .unwrap_err()
+            .to_string(),
+        "The distance to look for walls must be finite, got inf."
+    );
+}
+
+#[test]
+fn looking_for_walls_accepts_huge_values() {
+    let geometry = rectangle((0., 0.), (10., 10.)).geometry;
+    let who = geometry.get_location(Point::new(5.0, 5.0), 0).unwrap();
+    assert!(
+        !geometry
+            .no_geometry_along(&who, Vector::new(1e9, 1e9))
+            .unwrap()
+    );
+    assert_eq!(geometry.line_segments_in_range(&who, 1e6).unwrap().len(), 4);
+}
+
+/// The C++ version sorts NaN here and loses a cell of the grid, which opens the wall for 4 m.
+#[test]
+fn long_walls_on_a_grid_line_have_no_gap() {
+    let geometry = rectangle((0., 0.), (40., 520.)).geometry;
+    for step in 1..1040 {
+        let y = f64::from(step) / 2.0;
+        let who = geometry.get_location(Point::new(1.0, y), 0).unwrap();
+        let way = Vector::new(-2.0, 0.0);
+        assert!(!geometry.no_geometry_along(&who, way).unwrap(), "{y}");
+    }
 }

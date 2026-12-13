@@ -387,6 +387,10 @@ rust::Vec<WallPart> visible_wall_parts(
     std::size_t region,
     double maximum_distance)
 {
+    if(!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(maximum_distance)) {
+        // CGAL's surface sweep would dereference null.
+        throw std::invalid_argument("The point and the distance to look around must be finite");
+    }
     const epick::Point2D p{x, y};
     const epeck::Point2D q{x, y};
     rust::Vec<WallPart> parts{};
