@@ -6,10 +6,7 @@ use pyo3::{
 };
 use simulator::{
     kernel::Vector,
-    operational_models::{
-        GeneralizedCentrifugalForceModel, GeneralizedCentrifugalForceModelState,
-        OperationalModelState,
-    },
+    operational_models::{GeneralizedCentrifugalForceModel, GeneralizedCentrifugalForceModelState},
 };
 
 use crate::{
@@ -135,7 +132,6 @@ state_class! {
     ///     b_max: Maximum length of the ellipse semi-axis orthogonal to the
     ///         movement vector [m].
     "GeneralizedCentrifugalForceModelState" PyGeneralizedCentrifugalForceModelState(GeneralizedCentrifugalForceModelState),
-    generalized_centrifugal_force, generalized_centrifugal_force_mut,
     "(*, orientation=(1.0, 0.0), speed=0.0, desired_direction=(0.0, 0.0), orientation_delay=0, mass=1.0, tau=0.5, desired_speed=1.2, a_v=1.0, a_min=0.2, b_min=0.2, b_max=0.4)";
     orientation, set_orientation: Vector = orientation;
     speed, set_speed: f64 = speed;

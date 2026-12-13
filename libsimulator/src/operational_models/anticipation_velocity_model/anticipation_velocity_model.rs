@@ -4,14 +4,12 @@ use super::AnticipationVelocityModelState as State;
 use crate::{
     agent_view::{AgentStep, AgentView, NeighborView},
     error::Result,
-    generic_agent::GenericAgent,
     kernel::{Vector, at_offset},
     mathematics::{J_EPS, max, min},
     operational_models::{
-        OperationalModel, OperationalModelState, OperationalModelType,
+        Model, ModelState,
         agent_rng::{AgentRng, AgentRngSeeder, seeded_stream},
-        operational_model::validate_no_contact,
-        validate_constraint,
+        validate_constraint, validate_no_contact,
     },
 };
 
@@ -80,24 +78,23 @@ impl AnticipationVelocityModel {
     /// How far the agent could walk along `direction` until it almost touches `neighbor`.
     fn get_spacing(
         current_state: &State,
-        neighbor: &NeighborView<'_>,
+        neighbor: &NeighborView<'_, State>,
         direction: Vector,
-    ) -> Result<f64> {
+    ) -> f64 {
         const BUFFER: f64 = 0.02;
-        let other = neighbor.state.anticipation_velocity()?;
         let distp12 = neighbor.relative_position;
         let in_front = direction.scalar_product(distp12) >= 0.0;
         if !in_front {
-            return Ok(f64::MAX);
+            return f64::MAX;
         }
 
         let left = direction.rotate90_deg();
-        let l = current_state.radius + other.radius + BUFFER;
+        let l = current_state.radius + neighbor.state.radius + BUFFER;
         let in_corridor = left.scalar_product(distp12).abs() <= l;
         if !in_corridor {
-            return Ok(f64::MAX);
+            return f64::MAX;
         }
-        Ok(distp12.norm() - l)
+        distp12.norm() - l
     }
 
     fn calculate_influence_direction(
@@ -125,13 +122,13 @@ impl AnticipationVelocityModel {
     fn neighbor_repulsion(
         current_state: &State,
         desired_direction: Vector,
-        neighbor: &NeighborView<'_>,
+        neighbor: &NeighborView<'_, State>,
         rng: &mut AgentRng,
-    ) -> Result<Vector> {
+    ) -> Vector {
         const ALIGNMENT_BASE: f64 = 1.0;
         const ALIGNMENT_WEIGHT: f64 = 0.5;
 
-        let neighbor_state = neighbor.state.anticipation_velocity()?;
+        let neighbor_state = &neighbor.state;
 
         let distp12 = neighbor.relative_position;
         let (distance, ep12) = distp12.norm_and_normalized();
@@ -145,7 +142,7 @@ impl AnticipationVelocityModel {
         // Check perception range (Eq. 1)
         let in_perception_range = d1.scalar_product(ep12) >= 0.0 || e1.scalar_product(ep12) >= 0.0;
         if !in_perception_range {
-            return Ok(Vector::ZERO);
+            return Vector::ZERO;
         }
 
         let s_gap = (current_state.velocity - neighbor_state.velocity).scalar_product(ep12)
@@ -161,14 +158,14 @@ impl AnticipationVelocityModel {
         let newep12 = distp12 + neighbor_state.velocity * neighbor_state.anticipation_time;
 
         let influence_direction = Self::calculate_influence_direction(d1, newep12, rng);
-        Ok(influence_direction * interaction_strength)
+        influence_direction * interaction_strength
     }
 
     fn handle_wall_avoidance(
         &self,
         direction: Vector,
         current_state: &State,
-        step: &AgentStep<'_>,
+        step: &AgentStep<'_, State>,
     ) -> Result<Vector> {
         let critical_wall_distance = current_state.wall_buffer_distance + current_state.radius;
 
@@ -192,20 +189,16 @@ impl AnticipationVelocityModel {
     }
 }
 
-impl OperationalModel for AnticipationVelocityModel {
-    fn model_type(&self) -> OperationalModelType {
-        OperationalModelType::AnticipationVelocityModel
-    }
+impl Model for AnticipationVelocityModel {
+    type State = State;
 
     fn compute_next_state(
         &self,
-        current: &OperationalModelState,
-        next: &mut OperationalModelState,
-        step: &AgentStep<'_>,
+        current_state: &State,
+        next_state: &mut State,
+        step: &AgentStep<'_, State>,
     ) -> Result<Vector> {
-        let current_state = current.anticipation_velocity()?;
-        let next_state = next.anticipation_velocity_mut()?;
-        let rng = seeded_stream(&mut next_state.rng, self.model_type())?;
+        let rng = seeded_stream(&mut next_state.rng, State::MODEL_TYPE)?;
         // Exclude occluded and self agents
         let neighborhood =
             step.other_agents_in_range_if(self.cut_off_radius, |n| step.no_geometry_between(n))?;
@@ -214,7 +207,7 @@ impl OperationalModel for AnticipationVelocityModel {
         let mut neighbor_repulsion = Vector::ZERO;
         for neighbor in &neighborhood {
             neighbor_repulsion +=
-                Self::neighbor_repulsion(current_state, desired_direction, neighbor, rng)?;
+                Self::neighbor_repulsion(current_state, desired_direction, neighbor, rng);
         }
 
         let mut direction = (desired_direction + neighbor_repulsion).normalized();
@@ -227,7 +220,7 @@ impl OperationalModel for AnticipationVelocityModel {
         for neighbor in &neighborhood {
             spacing = min(
                 spacing,
-                Self::get_spacing(current_state, neighbor, direction)?,
+                Self::get_spacing(current_state, neighbor, direction),
             );
         }
 
@@ -254,8 +247,7 @@ impl OperationalModel for AnticipationVelocityModel {
         Ok(velocity * step.dt)
     }
 
-    fn check_model_constraint(&self, agent: &GenericAgent, view: &AgentView<'_>) -> Result<()> {
-        let state = agent.state.anticipation_velocity()?;
+    fn check_model_constraint(&self, state: &State, view: &AgentView<'_, State>) -> Result<()> {
         for (value, min, max, name, exclude_min) in [
             (state.radius, 0.0, 2.0, "radius", true),
             (
@@ -286,13 +278,11 @@ impl OperationalModel for AnticipationVelocityModel {
         ] {
             validate_constraint(value, min, max, name, exclude_min)?;
         }
-        validate_no_contact(agent, view, state.radius, |other| {
-            Ok(other.anticipation_velocity()?.radius)
-        })
+        validate_no_contact(view, state.radius, |other| other.radius)
     }
 
-    fn seed_agent_state(&mut self, state: &mut OperationalModelState) -> Result<()> {
-        state.anticipation_velocity_mut()?.rng = Some(self.rng_seeder.next_stream());
+    fn seed_agent_state(&mut self, state: &mut State) -> Result<()> {
+        state.rng = Some(self.rng_seeder.next_stream());
         Ok(())
     }
 }

@@ -6,9 +6,7 @@ use pyo3::{
 };
 use simulator::{
     kernel::Vector,
-    operational_models::{
-        CollisionFreeSpeedModel, CollisionFreeSpeedModelState, OperationalModelState,
-    },
+    operational_models::{CollisionFreeSpeedModel, CollisionFreeSpeedModelState},
 };
 
 use crate::{
@@ -95,7 +93,6 @@ state_class! {
     ///     desired_speed: Maximum (free) walking speed of the agent [m/s].
     ///     radius: Radius of the agent [m].
     "CollisionFreeSpeedModelState" PyCollisionFreeSpeedModelState(CollisionFreeSpeedModelState),
-    collision_free_speed, collision_free_speed_mut,
     "(*, orientation=(0.0, 0.0), strength_neighbor_repulsion=3.34, range_neighbor_repulsion=0.129, strength_geometry_repulsion=5.77, range_geometry_repulsion=0.052, neighbor_repulsion_anisotropy=0.5, time_gap=1.01, desired_speed=1.2, radius=0.119)";
     orientation, set_orientation: Vector = orientation;
     strength_neighbor_repulsion, set_strength_neighbor_repulsion: f64 = strength_neighbor_repulsion;

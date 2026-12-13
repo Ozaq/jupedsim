@@ -85,16 +85,27 @@ Compile flags for the glue: C++20, `-ffp-contract=off`, `-frounding-math` (GCC),
   `floorfield`. Many functions take one of each. Such tables are indexed with `table[region.0]`.
 - Agents: `Vec<GenericAgent>`. The neighborhood grid stores **indices** into it, in the order the
   C++ stores pointers, so neighbor order is identical.
-- `OperationalModelState`: enum, variants in C++ order. Accessors return `Error::WrongStateType`.
-  `Custom(CustomModelState)` holds `Arc<dyn CustomState>` (`Any + Display + Send + Sync`).
-- `trait OperationalModel: Send { model_type, compute_next_state(&self, current, next: &mut, step)
-  -> Result<Vector>, check_model_constraint -> Result<()>, seed_agent_state(&mut self, state)
-  -> Result<()> }`.
+- `trait Model: Send + Sync`: what a model implements. It has an associated `State` and
+  `compute_next_state(&self, current: &State, next: &mut State, step: &AgentStep<State>)
+  -> Result<Vector>`, `check_model_constraint(&self, &State, &AgentView<State>) -> Result<()>` and
+  `seed_agent_state(&mut self, &mut State) -> Result<()>`, named as in Python. No model casts a
+  state, and none sees the enum of all states.
+- `trait OperationalModel`: the same for states of any model, object safe. This is what the simulation
+  holds. Every `Model` is one, by a blanket implementation that checks the types of the states.
+- `OperationalModelState` and `OperationalModelType`: enums with one variant per model, both
+  from one table. `SocialForceModelState::of(&state)` gives the state of a model, or
+  `Error::WrongStateType`. `CustomModel(CustomModelState)` holds `Arc<dyn CustomState>`
+  (`Any + Display + Send + Sync`).
+- `model_state!` declares the state of a model: fields, types, default values and printed names,
+  once. Fields are printed in the order they are declared in.
 - `trait NeighborStateMapper { fn map_to_current_state(&self, &OperationalModelState)
   -> Result<OperationalModelState> }`. `NeighborView::state` is borrowed or
   owned.
-- `AgentView<'a>` / `AgentStep<'a>`: borrow world, agent and the mapper. `other_agents_in_range`
-  returns a `Result` because a mapper may fail.
+- `AgentView<'a, S>` / `AgentStep<'a, S>`: borrow world, agent and the mapper. `S` is the type the
+  states of neighbors have, by default `OperationalModelState`, i.e. any. The states are
+  checked when neighbors are collected, and only of those the filter accepts. A neighbor of another
+  model is an `Error::WrongStateType`; only the warp driver ignores them, as in C++.
+  `other_agents_in_range` returns a `Result` because a mapper may fail.
 
 ## Re-entrancy
 

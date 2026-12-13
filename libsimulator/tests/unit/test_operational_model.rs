@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Not in the C++ suite.
 use simulator::operational_models::{
-    OperationalModelState, SocialForceModelState, validate_constraint,
+    AgentState, ModelState, OperationalModelState, SocialForceModelState, WarpDriverModelState,
+    validate_constraint,
 };
 
 #[test]
@@ -24,8 +25,8 @@ fn validate_constraint_checks_the_bounds() {
 #[test]
 fn a_state_is_not_one_of_another_model() {
     let mut state = OperationalModelState::from(SocialForceModelState::default());
-    state.social_force_mut().unwrap().radius = 0.7;
-    assert_eq!(state.social_force().unwrap().radius, 0.7);
-    let error = state.warp_driver().unwrap_err();
+    SocialForceModelState::of_mut(&mut state).unwrap().radius = 0.7;
+    assert_eq!(SocialForceModelState::of(&state).unwrap().radius, 0.7);
+    let error = WarpDriverModelState::of(&state).unwrap_err();
     assert_eq!(error.to_string(), "bad_variant_access");
 }

@@ -10,9 +10,9 @@ use simulator::{
     neighborhood_search::NeighborhoodSearch,
     operational_decision_system::OperationalDecisionSystem,
     operational_models::{
-        AnticipationVelocityModelState, CollisionFreeSpeedModelState,
+        AgentState, AnticipationVelocityModelState, CollisionFreeSpeedModelState,
         CollisionFreeSpeedModelTordeux2016State, CustomModelState,
-        GeneralizedCentrifugalForceModelState, MotivationCollisionFreeSpeedModelState,
+        GeneralizedCentrifugalForceModelState, ModelState, MotivationCollisionFreeSpeedModelState,
         OperationalModel, OperationalModelState, OperationalModelType, SocialForceModelState,
         WarpDriverModelState,
     },
@@ -44,8 +44,8 @@ impl OperationalModel for MinimalCustomModel {
         next: &mut OperationalModelState,
         step: &AgentStep<'_>,
     ) -> Result<Vector> {
-        let state: &MinimalState = current.custom()?.get()?;
-        next.custom_mut()?.set(MinimalState {
+        let state: &MinimalState = CustomModelState::of(current)?.get()?;
+        CustomModelState::of_mut(next)?.set(MinimalState {
             velocity: state.velocity,
             applications: state.applications + 1,
         })?;
@@ -129,7 +129,7 @@ fn runs_through_operational_decision_system() {
         .unwrap();
 
     let agent = &agents.current()[0];
-    let state: &MinimalState = agent.state.custom().unwrap().get().unwrap();
+    let state: &MinimalState = CustomModelState::of(&agent.state).unwrap().get().unwrap();
     assert_eq!(agent.location.xy(), Point::new(1.0, 0.0));
     assert_eq!(state.applications, 1);
 }

@@ -3,6 +3,8 @@
 
 use std::fmt::{self, Display, Formatter};
 
+use crate::kernel::Vector;
+
 /// Displays a double like `fmt::format("{}", value)`: the shortest decimal that reads back to the
 /// same double, without a trailing `.0`, with an exponent of at least two digits if the exponent
 /// is below -4 or above 15 (`1e-05`, `1.5e+20`), and `inf` or `nan`, with a sign if it is set.
@@ -44,6 +46,34 @@ impl Display for FmtDouble {
             Some((integer, fraction)) => write!(f, "{integer}.{fraction}"),
             None => write!(f, "{digits:0<integer_digits$}"),
         }
+    }
+}
+
+/// A value in a message or in the text of a state.
+#[diagnostic::on_unimplemented(
+    message = "it is not defined how a value of type `{Self}` is printed",
+    note = "if this is a field of a `model_state!` table: leave out its `printed as`, or implement \
+            `Printed` for the type in libsimulator/src/fmt.rs"
+)]
+pub trait Printed {
+    fn printed(&self) -> impl Display;
+}
+
+impl Printed for f64 {
+    fn printed(&self) -> impl Display {
+        FmtDouble(*self)
+    }
+}
+
+impl Printed for i32 {
+    fn printed(&self) -> impl Display {
+        self
+    }
+}
+
+impl Printed for Vector {
+    fn printed(&self) -> impl Display {
+        self
     }
 }
 

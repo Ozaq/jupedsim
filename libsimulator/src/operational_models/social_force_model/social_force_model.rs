@@ -5,12 +5,8 @@ use crate::{
     agent_view::{AgentStep, AgentView, NeighborView, WallView},
     error::{Error, Result},
     fmt::FmtDouble,
-    generic_agent::GenericAgent,
     kernel::{Point, Vector},
-    operational_models::{
-        OperationalModel, OperationalModelState, OperationalModelType,
-        operational_model::validate_limited_overlap,
-    },
+    operational_models::{Model, validate_limited_overlap},
 };
 
 /// How far ahead to look for a wall. The obstacle force decays with `force_distance` (0.08 m by
@@ -69,17 +65,17 @@ impl SocialForceModel {
     }
 
     /// Repulsive force acting on an agent from `neighbor`.
-    fn agent_force(&self, current_state: &State, neighbor: &NeighborView<'_>) -> Result<Vector> {
-        let other = neighbor.state.social_force()?;
+    fn agent_force(&self, current_state: &State, neighbor: &NeighborView<'_, State>) -> Vector {
+        let other = &neighbor.state;
         let total_radius = current_state.radius + other.radius;
 
-        Ok(self.force_from_separation(
+        self.force_from_separation(
             -neighbor.relative_position,
             current_state.agent_scale,
             current_state.force_distance,
             total_radius,
             other.velocity - current_state.velocity,
-        ))
+        )
     }
 
     /// Repulsive force acting on an agent from `wall`.
@@ -127,25 +123,22 @@ impl SocialForceModel {
     }
 }
 
-impl OperationalModel for SocialForceModel {
-    fn model_type(&self) -> OperationalModelType {
-        OperationalModelType::SocialForce
-    }
+impl Model for SocialForceModel {
+    type State = State;
 
     fn compute_next_state(
         &self,
-        current: &OperationalModelState,
-        next: &mut OperationalModelState,
-        step: &AgentStep<'_>,
+        current_state: &State,
+        next_state: &mut State,
+        step: &AgentStep<'_, State>,
     ) -> Result<Vector> {
-        let current_state = current.social_force()?;
         let mut forces = Self::driving_force(current_state, step.route_orientation())?;
 
         let neighborhood =
             step.other_agents_in_range_if(self.cut_off_radius, |n| step.no_geometry_between(n))?;
         let mut f_rep = Vector::ZERO;
         for neighbor in &neighborhood {
-            f_rep += self.agent_force(current_state, neighbor)?;
+            f_rep += self.agent_force(current_state, neighbor);
         }
         forces += f_rep.guarded_division(current_state.mass)?;
         let mut obstacle_f = Vector::ZERO;
@@ -158,18 +151,17 @@ impl OperationalModel for SocialForceModel {
         forces += obstacle_f.guarded_division(current_state.mass)?;
 
         let velocity = current_state.velocity + forces * step.dt;
-        next.social_force_mut()?.velocity = velocity;
+        next_state.velocity = velocity;
         Ok(velocity * step.dt)
     }
 
-    fn check_model_constraint(&self, agent: &GenericAgent, view: &AgentView<'_>) -> Result<()> {
+    fn check_model_constraint(&self, state: &State, view: &AgentView<'_, State>) -> Result<()> {
         // none of these constraint are given by the paper but are useful to create a simulation
         // that does not break immediately
-        let state = agent.state.social_force()?;
         validate_positive(state.mass, "mass")?;
         validate_not_negative(state.desired_speed, "desired speed")?;
         validate_positive(state.reaction_time, "reaction time")?;
         validate_not_negative(state.radius, "radius")?;
-        validate_limited_overlap(agent, view, state.radius)
+        validate_limited_overlap(view, state.radius)
     }
 }

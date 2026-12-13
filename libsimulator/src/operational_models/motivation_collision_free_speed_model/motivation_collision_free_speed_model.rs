@@ -6,13 +6,9 @@ use super::MotivationCollisionFreeSpeedModelState as State;
 use crate::{
     agent_view::{AgentStep, AgentView, NeighborView, WallView},
     error::Result,
-    generic_agent::GenericAgent,
     kernel::{Vector, at_offset},
     mathematics::{clamp, max, min},
-    operational_models::{
-        OperationalModel, OperationalModelState, OperationalModelType,
-        operational_model::validate_no_contact, validate_constraint,
-    },
+    operational_models::{Model, validate_constraint, validate_no_contact},
 };
 
 /// Numeric lower bound to avoid division by zero in range terms.
@@ -34,7 +30,7 @@ const WALL_MARGIN_IN_RANGES: f64 = 5.0;
 
 /// The angle by which the neighbors ahead turn the agent away from `reference_direction`.
 fn neighbor_influence(
-    neighborhood: &[NeighborView<'_>],
+    neighborhood: &[NeighborView<'_, State>],
     reference_direction: Vector,
     current_state: &State,
 ) -> f64 {
@@ -104,22 +100,21 @@ impl MotivationCollisionFreeSpeedModel {
     /// How far the agent could walk along `direction` until it touches `neighbor`.
     fn get_spacing(
         current_state: &State,
-        neighbor: &NeighborView<'_>,
+        neighbor: &NeighborView<'_, State>,
         direction: Vector,
-    ) -> Result<f64> {
-        let other = neighbor.state.motivation_collision_free_speed()?;
+    ) -> f64 {
         let distp12 = neighbor.relative_position;
         if direction.scalar_product(distp12) < 0.0 {
-            return Ok(f64::MAX);
+            return f64::MAX;
         }
 
         let left = direction.rotate90_deg();
-        let l = current_state.radius + other.radius;
+        let l = current_state.radius + neighbor.state.radius;
         let in_corridor = left.scalar_product(distp12).abs() <= l;
         if !in_corridor {
-            return Ok(f64::MAX);
+            return f64::MAX;
         }
-        Ok(distp12.norm() - l)
+        distp12.norm() - l
     }
 
     fn boundary_repulsion(current_state: &State, boundary: &WallView) -> Vector {
@@ -130,18 +125,15 @@ impl MotivationCollisionFreeSpeedModel {
     }
 }
 
-impl OperationalModel for MotivationCollisionFreeSpeedModel {
-    fn model_type(&self) -> OperationalModelType {
-        OperationalModelType::MotivationCollisionFreeSpeed
-    }
+impl Model for MotivationCollisionFreeSpeedModel {
+    type State = State;
 
     fn compute_next_state(
         &self,
-        current: &OperationalModelState,
-        next: &mut OperationalModelState,
-        step: &AgentStep<'_>,
+        current_state: &State,
+        next_state: &mut State,
+        step: &AgentStep<'_, State>,
     ) -> Result<Vector> {
-        let current_state = current.motivation_collision_free_speed()?;
         let neighborhood =
             step.other_agents_in_range_if(self.cut_off_radius, |n| step.no_geometry_between(n))?;
 
@@ -171,24 +163,21 @@ impl OperationalModel for MotivationCollisionFreeSpeedModel {
             direction = reference_direction;
         }
 
-        let closest_spacing_towards = |towards: Vector| -> Result<f64> {
+        let closest_spacing_towards = |towards: Vector| {
             let mut spacing = f64::MAX;
             for neighbor in &neighborhood {
-                spacing = min(
-                    spacing,
-                    Self::get_spacing(current_state, neighbor, towards)?,
-                );
+                spacing = min(spacing, Self::get_spacing(current_state, neighbor, towards));
             }
-            Ok(spacing)
+            spacing
         };
 
-        let spacing_move = closest_spacing_towards(direction)?;
+        let spacing_move = closest_spacing_towards(direction);
         let goal_direction = if desired_direction == Vector::ZERO {
             reference_direction
         } else {
             desired_direction
         };
-        let spacing_goal = closest_spacing_towards(goal_direction)?;
+        let spacing_goal = closest_spacing_towards(goal_direction);
 
         let spacing =
             spacing_move * (1.0 - SPACING_BLEND_WEIGHT) + spacing_goal * SPACING_BLEND_WEIGHT;
@@ -207,14 +196,12 @@ impl OperationalModel for MotivationCollisionFreeSpeedModel {
             }
         }
         let velocity = direction * optimal_speed;
-        let next_state = next.motivation_collision_free_speed_mut()?;
         next_state.orientation = direction;
         next_state.heading_angle = heading_angle;
         Ok(velocity * step.dt)
     }
 
-    fn check_model_constraint(&self, agent: &GenericAgent, view: &AgentView<'_>) -> Result<()> {
-        let state = agent.state.motivation_collision_free_speed()?;
+    fn check_model_constraint(&self, state: &State, view: &AgentView<'_, State>) -> Result<()> {
         validate_constraint(state.radius, 0.0, 2.0, "radius", true)?;
         for (value, min, max, name) in [
             (state.v0, 0.0, 10.0, "v0"),
@@ -250,8 +237,6 @@ impl OperationalModel for MotivationCollisionFreeSpeedModel {
         ] {
             validate_constraint(value, min, max, name, false)?;
         }
-        validate_no_contact(agent, view, state.radius, |other| {
-            Ok(other.motivation_collision_free_speed()?.radius)
-        })
+        validate_no_contact(view, state.radius, |other| other.radius)
     }
 }

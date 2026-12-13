@@ -5,7 +5,7 @@ use pyo3::prelude::*;
 use simulator::{
     generic_agent::AgentId,
     kernel::Vector,
-    operational_models::{CustomModelState, OperationalModelState},
+    operational_models::{AgentState, CustomModelState, ModelState, OperationalModelState},
 };
 
 use crate::{
@@ -23,12 +23,6 @@ use crate::{
     warp_driver_model::PyWarpDriverModelState,
 };
 
-/// The state of one of the built-in models.
-pub trait BuiltInState: Clone + Into<OperationalModelState> {
-    fn of(state: &OperationalModelState) -> simulator::Result<&Self>;
-    fn of_mut(state: &mut OperationalModelState) -> simulator::Result<&mut Self>;
-}
-
 /// What an object of a state class refers to.
 enum Place<S> {
     /// A state of its own.
@@ -39,7 +33,7 @@ enum Place<S> {
 
 pub struct StateCell<S>(Late<Place<S>>);
 
-impl<S: BuiltInState> StateCell<S> {
+impl<S: ModelState> StateCell<S> {
     pub fn empty(class: &'static str) -> Self {
         Self(Late::empty(class))
     }
@@ -125,7 +119,7 @@ impl Field for Vector {
 macro_rules! state_class {
     (
         $(#[$attribute:meta])*
-        $name:literal $class:ident($state:ty), $get:ident, $get_mut:ident, $signature:literal;
+        $name:literal $class:ident($state:ty), $signature:literal;
         $($python:ident, $set:ident: $type:ty = $field:ident;)*
         $(+ { $($extra:tt)* })?
     ) => {
@@ -142,16 +136,6 @@ macro_rules! state_class {
         impl $class {
             pub const NAME: &'static str = $name;
             pub const FIELDS: &'static [&'static str] = &[$(stringify!($python)),*];
-        }
-
-        impl $crate::operational_model_state::BuiltInState for $state {
-            fn of(state: &OperationalModelState) -> ::simulator::Result<&Self> {
-                state.$get()
-            }
-
-            fn of_mut(state: &mut OperationalModelState) -> ::simulator::Result<&mut Self> {
-                state.$get_mut()
-            }
         }
 
         #[pymethods]
@@ -225,7 +209,7 @@ macro_rules! built_in_states {
                     let state = StateCell::of($class::NAME, state);
                     Ok(Bound::new(py, $class(state))?.into_any())
                 })*
-                OperationalModelState::Custom(state) => {
+                OperationalModelState::CustomModel(state) => {
                     let state = python_state_of(&state)?.0.clone_ref(py);
                     Ok(Bound::new(py, PyCustomModelState(state))?.into_any())
                 }
@@ -245,7 +229,7 @@ macro_rules! built_in_states {
                         let state = StateCell::of_agent($class::NAME, simulation, id);
                         Bound::new(py, $class(state)).map(Bound::into_any)
                     })*
-                    OperationalModelState::Custom(state) => {
+                    OperationalModelState::CustomModel(state) => {
                         let state = state.get::<PythonState>()?.0.clone_ref(py);
                         Bound::new(py, PyCustomModelState(state)).map(Bound::into_any)
                     }
@@ -260,7 +244,7 @@ built_in_states! {
     CollisionFreeSpeedTordeux2016: PyCollisionFreeSpeedModelTordeux2016State,
     CollisionFreeSpeed: PyCollisionFreeSpeedModelState,
     MotivationCollisionFreeSpeed: PyMotivationCollisionFreeSpeedModelState,
-    AnticipationVelocity: PyAnticipationVelocityModelState,
+    AnticipationVelocityModel: PyAnticipationVelocityModelState,
     SocialForce: PySocialForceModelState,
     WarpDriver: PyWarpDriverModelState,
 }
@@ -276,7 +260,7 @@ fn python_state_of(state: &CustomModelState) -> PyResult<&PythonState> {
 
 /// The opposite of [`custom_state`].
 pub fn python_state(state: &OperationalModelState) -> PyResult<&PythonState> {
-    python_state_of(state.custom().map_err(to_exception)?)
+    python_state_of(CustomModelState::of(state).map_err(to_exception)?)
 }
 
 /// A model state as user code sees it: a copy of a built-in state, or the very object that a model
@@ -286,7 +270,7 @@ pub fn state_to_python<'py>(
     state: &OperationalModelState,
 ) -> PyResult<Bound<'py, PyAny>> {
     match state {
-        OperationalModelState::Custom(state) => Ok(python_state_of(state)?.0.bind(py).clone()),
+        OperationalModelState::CustomModel(state) => Ok(python_state_of(state)?.0.bind(py).clone()),
         state => own_state_to_python(py, state.clone()),
     }
 }

@@ -9,10 +9,9 @@ use pyo3::{exceptions::PyValueError, intern, prelude::*, types::PyTuple};
 use simulator::{
     Error,
     agent_view::{AgentStep, AgentView},
-    generic_agent::GenericAgent,
     kernel::Vector,
     operational_models::{
-        CustomModelState, OperationalModel, OperationalModelState, OperationalModelType,
+        CustomModelState, Model, OperationalModel, OperationalModelState, OperationalModelType,
     },
     simulation::Simulation,
 };
@@ -58,34 +57,32 @@ struct PythonModel {
     simulation: SimulationLink,
 }
 
-impl OperationalModel for PythonModel {
-    fn model_type(&self) -> OperationalModelType {
-        OperationalModelType::CustomModel
-    }
+impl Model for PythonModel {
+    type State = CustomModelState;
 
     fn compute_next_state(
         &self,
-        current: &OperationalModelState,
-        next: &mut OperationalModelState,
-        step: &AgentStep<'_>,
+        current: &CustomModelState,
+        next: &mut CustomModelState,
+        step: &AgentStep<'_, CustomModelState>,
     ) -> simulator::Result<Vector> {
-        let current = current.custom()?.get::<PythonState>()?;
+        let current = current.get::<PythonState>()?;
         let callback = Callback::new(self.simulation.get(), step.agent().clone(), step.dt);
         let (state, movement) = Python::attach(|py| {
             compute_next_state(self.model.bind(py), current, PyAgentView::new(&callback))
         })
         .map_err(from_exception)?;
-        next.custom_mut()?.set(state)?;
+        next.set(state)?;
         Ok(movement)
     }
 
     fn check_model_constraint(
         &self,
-        agent: &GenericAgent,
-        _view: &AgentView<'_>,
+        state: &CustomModelState,
+        view: &AgentView<'_, CustomModelState>,
     ) -> simulator::Result<()> {
-        let state = agent.state.custom()?.get::<PythonState>()?;
-        let callback = Callback::new(self.simulation.get(), agent.clone(), f64::NAN);
+        let state = state.get::<PythonState>()?;
+        let callback = Callback::new(self.simulation.get(), view.agent().clone(), f64::NAN);
         let _end = callback.end_on_exit();
         Python::attach(|py| {
             let view = Bound::new(py, PyAgentView::new(&callback))?;
@@ -96,8 +93,7 @@ impl OperationalModel for PythonModel {
         .map_err(from_exception)
     }
 
-    fn seed_agent_state(&mut self, state: &mut OperationalModelState) -> simulator::Result<()> {
-        let state = state.custom_mut()?;
+    fn seed_agent_state(&mut self, state: &mut CustomModelState) -> simulator::Result<()> {
         let seeded = Python::attach(|py| {
             seed_agent_state(self.model.bind(py), state.get::<PythonState>()?)
                 .map_err(from_exception)
@@ -195,7 +191,7 @@ impl PyCustomModelState {
     }
 }
 
-enum Model {
+enum HeldModel {
     BuiltIn(Box<dyn OperationalModel>),
     Python(Py<PyAny>),
     /// Given to a simulation.
@@ -217,7 +213,7 @@ enum Model {
     subclass,
     weakref
 )]
-pub struct PyOperationalModel(Late<Model>);
+pub struct PyOperationalModel(Late<HeldModel>);
 
 impl PyOperationalModel {
     /// For `__new__` of the built-in model `class`. Its `__init__` calls [`Self::set`].
@@ -226,19 +222,19 @@ impl PyOperationalModel {
     }
 
     pub fn set(&self, model: impl OperationalModel + 'static) -> PyResult<()> {
-        self.0.set(Model::BuiltIn(Box::new(model)))
+        self.0.set(HeldModel::BuiltIn(Box::new(model)))
     }
 
     /// Moves the model out, for the simulation that `simulation` will lead to.
     pub fn take(&self, simulation: &SimulationLink) -> PyResult<Box<dyn OperationalModel>> {
         self.0
-            .write(|slot| match std::mem::replace(slot, Model::Consumed) {
-                Model::BuiltIn(model) => Ok(model),
-                Model::Python(model) => Ok(Box::new(PythonModel {
+            .write(|slot| match std::mem::replace(slot, HeldModel::Consumed) {
+                HeldModel::BuiltIn(model) => Ok(model),
+                HeldModel::Python(model) => Ok(Box::new(PythonModel {
                     model,
                     simulation: simulation.clone(),
                 })),
-                Model::Consumed => Err(consumed()),
+                HeldModel::Consumed => Err(consumed()),
             })
     }
 }
@@ -308,10 +304,10 @@ impl PyOperationalModel {
         let current = state.0;
         let python_model = self.0.read(|model| {
             let model = match model {
-                Model::BuiltIn(model) => model,
+                HeldModel::BuiltIn(model) => model,
                 // Not called from here: it may get back to this object and consume it.
-                Model::Python(model) => return Ok(Err(model.clone_ref(py))),
-                Model::Consumed => return Err(consumed()),
+                HeldModel::Python(model) => return Ok(Err(model.clone_ref(py))),
+                HeldModel::Consumed => return Err(consumed()),
             };
             let view = as_agent_step(step)?;
             let model_type = model.model_type();
@@ -376,13 +372,13 @@ impl PyOperationalModel {
     ) -> PyResult<Bound<'py, PyAny>> {
         let mut state = state.0;
         let python_model = self.0.write(|model| match model {
-            Model::BuiltIn(model) => {
+            HeldModel::BuiltIn(model) => {
                 check_type(model.model_type(), &state, "seed")?;
                 call(|| model.seed_agent_state(&mut state))?;
                 Ok(None)
             }
-            Model::Python(model) => Ok(Some(model.clone_ref(py))),
-            Model::Consumed => Err(consumed()),
+            HeldModel::Python(model) => Ok(Some(model.clone_ref(py))),
+            HeldModel::Consumed => Err(consumed()),
         })?;
         if let Some(model) = python_model {
             check_type(OperationalModelType::CustomModel, &state, "seed")?;
@@ -420,7 +416,7 @@ impl PyPythonModel {
                 "_PythonModel requires a CustomOperationalModel instance",
             ));
         }
-        let base = PyOperationalModel(Late::of("_PythonModel", Model::Python(model.unbind())));
+        let base = PyOperationalModel(Late::of("_PythonModel", HeldModel::Python(model.unbind())));
         Ok(PyClassInitializer::from(base).add_subclass(Self))
     }
 }

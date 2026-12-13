@@ -6,7 +6,7 @@ use pyo3::{
 };
 use simulator::{
     kernel::Vector,
-    operational_models::{OperationalModelState, SocialForceModel, SocialForceModelState},
+    operational_models::{SocialForceModel, SocialForceModelState},
 };
 
 use crate::{
@@ -103,7 +103,6 @@ state_class! {
     ///
     /// The read-only attribute ``orientation`` is the normalized ``velocity``.
     "SocialForceModelState" PySocialForceModelState(SocialForceModelState),
-    social_force, social_force_mut,
     "(*, velocity=(0.0, 0.0), mass=80.0, desired_speed=0.8, reaction_time=0.5, agent_scale=2000.0, obstacle_scale=2000.0, force_distance=0.08, radius=0.3)";
     velocity, set_velocity: Vector = velocity;
     mass, set_mass: f64 = mass;

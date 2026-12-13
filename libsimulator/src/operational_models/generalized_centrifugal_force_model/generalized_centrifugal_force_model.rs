@@ -6,13 +6,10 @@ use crate::{
     ellipse::Ellipse,
     error::{Error, Result},
     fmt::{FmtDouble, FmtFixed},
-    generic_agent::GenericAgent,
     kernel::{Point, Vector, at_offset, distance},
     log_error, log_warning,
     mathematics::{J_EPS, hermite_interp, max, mollify_e0},
-    operational_models::{
-        OperationalModel, OperationalModelState, OperationalModelType, validate_constraint,
-    },
+    operational_models::{Model, validate_constraint},
 };
 
 /// How far ahead to look for a wall. The force reaches `max_geometry_interaction_distance` beyond
@@ -86,13 +83,17 @@ impl GeneralizedCentrifugalForceModel {
 
     /// Repulsive force between two pedestrians according to the Generalized Centrifugal Force
     /// Model (chraibi2010a): on the agent, from `neighbor`.
-    fn force_rep_ped(&self, current_state: &State, neighbor: &NeighborView<'_>) -> Result<Vector> {
-        let neighbor_state = neighbor.state.generalized_centrifugal_force()?;
+    fn force_rep_ped(
+        &self,
+        current_state: &State,
+        neighbor: &NeighborView<'_, State>,
+    ) -> Result<Vector> {
+        let neighbor_state = &neighbor.state;
         // x- and y-coordinate of the distance between p1 and p2
         let distp12 = neighbor.relative_position;
         let vp1 = current_state.orientation * current_state.speed; // v Ped1
         let vp2 = neighbor_state.orientation * neighbor_state.speed; // v Ped2
-        let dist_eff = Self::agent_to_agent_spacing(current_state, neighbor)?;
+        let dist_eff = Self::agent_to_agent_spacing(current_state, neighbor);
         let agent1_mass = current_state.mass;
 
         //          smax    dist_intpol_left      dist_intpol_right       dist_eff_max
@@ -331,8 +332,8 @@ impl GeneralizedCentrifugalForceModel {
         }
     }
 
-    fn agent_to_agent_spacing(current_state: &State, neighbor: &NeighborView<'_>) -> Result<f64> {
-        let neighbor_state = neighbor.state.generalized_centrifugal_force()?;
+    fn agent_to_agent_spacing(current_state: &State, neighbor: &NeighborView<'_, State>) -> f64 {
+        let neighbor_state = &neighbor.state;
         // Avoid division by zero by setting scale to 1 when v0 is 0
         let scale_of = |state: &State| {
             if state.v0 == 0.0 {
@@ -344,7 +345,7 @@ impl GeneralizedCentrifugalForceModel {
 
         // The ellipse distance is translation invariant, so we evaluate it in the frame of the
         // agent that asked, which sits at the origin.
-        Ok(ellipse_of(current_state).effective_distance_to_ellipse(
+        ellipse_of(current_state).effective_distance_to_ellipse(
             &ellipse_of(neighbor_state),
             Point::ORIGIN,
             at_offset(neighbor.relative_position),
@@ -354,7 +355,7 @@ impl GeneralizedCentrifugalForceModel {
             neighbor_state.speed,
             current_state.orientation,
             neighbor_state.orientation,
-        ))
+        )
     }
 }
 
@@ -367,18 +368,15 @@ fn ellipse_of(state: &State) -> Ellipse {
     }
 }
 
-impl OperationalModel for GeneralizedCentrifugalForceModel {
-    fn model_type(&self) -> OperationalModelType {
-        OperationalModelType::GeneralizedCentrifugalForce
-    }
+impl Model for GeneralizedCentrifugalForceModel {
+    type State = State;
 
     fn compute_next_state(
         &self,
-        current: &OperationalModelState,
-        next: &mut OperationalModelState,
-        step: &AgentStep<'_>,
+        current_state: &State,
+        next_state: &mut State,
+        step: &AgentStep<'_, State>,
     ) -> Result<Vector> {
-        let current_state = current.generalized_centrifugal_force()?;
         let neighborhood =
             step.other_agents_in_range_if(self.cut_off_radius, |n| step.no_geometry_between(n))?;
         let mut f_rep = Vector::ZERO;
@@ -408,7 +406,6 @@ impl OperationalModel for GeneralizedCentrifugalForceModel {
 
         let velocity = (current_state.orientation * current_state.speed) + acc * step.dt;
 
-        let next_state = next.generalized_centrifugal_force_mut()?;
         // An agent that has practically arrived forgets its desired direction.
         next_state.e0 = e0.unwrap_or_default();
         next_state.orientation_delay = next_state.orientation_delay.wrapping_add(1);
@@ -417,9 +414,7 @@ impl OperationalModel for GeneralizedCentrifugalForceModel {
         Ok(velocity * step.dt)
     }
 
-    fn check_model_constraint(&self, agent: &GenericAgent, view: &AgentView<'_>) -> Result<()> {
-        let state = agent.state.generalized_centrifugal_force()?;
-
+    fn check_model_constraint(&self, state: &State, view: &AgentView<'_, State>) -> Result<()> {
         if !state.orientation.is_unit_length() {
             return Err(Error::InvalidValue(format!(
                 "Orientation is invalid: {}. Length should be 1.",
@@ -438,9 +433,9 @@ impl OperationalModel for GeneralizedCentrifugalForceModel {
             validate_constraint(value, min, max, name, false)?;
         }
 
-        let here = agent.location.xy();
+        let here = view.agent().location.xy();
         for neighbor in view.other_agents_in_range(2.0)? {
-            let contact_dist = Self::agent_to_agent_spacing(state, &neighbor)?;
+            let contact_dist = Self::agent_to_agent_spacing(state, &neighbor);
             let distance = neighbor.relative_position.norm();
             if contact_dist >= distance {
                 return Err(Error::InvalidValue(format!(

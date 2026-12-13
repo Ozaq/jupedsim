@@ -11,7 +11,7 @@ use simulator::{
     neighborhood_search::NeighborhoodSearch,
     operational_decision_system::OperationalDecisionSystem,
     operational_models::{
-        CustomModelState, OperationalModel, OperationalModelState, OperationalModelType,
+        AgentState, CustomModelState, OperationalModel, OperationalModelState, OperationalModelType,
     },
 };
 
@@ -40,7 +40,7 @@ impl OperationalModel for ConstantVelocityModel {
         _: &mut OperationalModelState,
         step: &AgentStep<'_>,
     ) -> Result<Vector> {
-        let ConstantVelocity(velocity) = current.custom()?.get()?;
+        let ConstantVelocity(velocity) = CustomModelState::of(current)?.get()?;
         Ok(*velocity * step.dt)
     }
 
@@ -154,7 +154,8 @@ impl Crowd {
             assert_eq!(agent.name, *name);
             assert_near(agent.location.xy().x, xy.x);
             assert_near(agent.location.xy().y, xy.y);
-            let state: &ConstantVelocity = agent.state.custom().unwrap().get().unwrap();
+            let state: &ConstantVelocity =
+                CustomModelState::of(&agent.state).unwrap().get().unwrap();
             assert_eq!(state.0, *velocity);
         }
     }

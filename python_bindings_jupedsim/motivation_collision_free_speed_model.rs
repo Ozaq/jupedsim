@@ -8,7 +8,6 @@ use simulator::{
     kernel::Vector,
     operational_models::{
         MotivationCollisionFreeSpeedModel, MotivationCollisionFreeSpeedModelState,
-        OperationalModelState,
     },
 };
 
@@ -107,7 +106,6 @@ state_class! {
     ///     heading_angle: Persistent heading used by the temporal relaxation [rad].
     ///         Managed by the model, rarely set by users.
     "MotivationCollisionFreeSpeedModelState" PyMotivationCollisionFreeSpeedModelState(MotivationCollisionFreeSpeedModelState),
-    motivation_collision_free_speed, motivation_collision_free_speed_mut,
     "(*, orientation=(1.0, 0.0), strength_neighbor_repulsion=8.0, range_neighbor_repulsion=0.1, strength_geometry_repulsion=5.0, range_geometry_repulsion=0.02, range_x_scale=20.0, range_y_scale=8.0, theta_max_upper_bound=1.57, agent_buffer=0.0, time_gap=1.0, desired_speed=1.2, radius=0.2, heading_angle=0.0)";
     orientation, set_orientation: Vector = orientation;
     strength_neighbor_repulsion, set_strength_neighbor_repulsion: f64 = strength_neighbor_repulsion;

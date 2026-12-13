@@ -1,32 +1,35 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! What the operational models get to see.
 
-use std::ops::{Deref, DerefMut};
+use std::{
+    marker::PhantomData,
+    ops::{Deref, DerefMut},
+};
 
 use crate::{
     environment_query::EnvironmentQuery,
-    error::Result,
+    error::{Error, Result},
     generic_agent::GenericAgent,
     geometric_functions,
     geometry::{INTERACTION_HEIGHT, Location, Walk},
     kernel::{Point, Vector, at_offset, distance},
     line_segment::LineSegment,
-    operational_models::OperationalModelState,
+    operational_models::{AgentState, OperationalModelState},
 };
 
-/// The state a neighbor is seen with.
+/// The state a neighbor is seen with. Used like a reference to it: `neighbor.state.radius`.
 ///
 /// Like a `Cow`, but as small as a reference: models collect many neighbors in every step.
 #[derive(Clone, Debug)]
-pub enum NeighborState<'a> {
+pub enum NeighborState<'a, S = OperationalModelState> {
     /// The state of the neighbor itself.
-    Stored(&'a OperationalModelState),
+    Stored(&'a S),
     /// What a [`NeighborStateMapper`] made of it.
-    Mapped(Box<OperationalModelState>),
+    Mapped(Box<S>),
 }
 
-impl Deref for NeighborState<'_> {
-    type Target = OperationalModelState;
+impl<S> Deref for NeighborState<'_, S> {
+    type Target = S;
 
     fn deref(&self) -> &Self::Target {
         match self {
@@ -36,16 +39,17 @@ impl Deref for NeighborState<'_> {
     }
 }
 
-/// A neighbouring agent as seen from the agent that asked for it.
+/// A neighbouring agent as seen from the agent that asked for it. `S` is the type of its state, see
+/// [`AgentView`].
 #[derive(Clone, Debug)]
-pub struct NeighborView<'a> {
+pub struct NeighborView<'a, S = OperationalModelState> {
     pub relative_position: Vector,
-    pub state: NeighborState<'a>,
+    pub state: NeighborState<'a, S>,
     /// Only [`AgentView`] has access to it: agents do not know absolute positions.
     location: &'a Location,
 }
 
-impl<'a> NeighborView<'a> {
+impl<'a, S> NeighborView<'a, S> {
     /// Where the neighbor stands. Not for models, but for those who implement views of their own.
     pub fn location(&self) -> &'a Location {
         self.location
@@ -138,12 +142,16 @@ pub trait NeighborStateMapper {
 
 /// What an agent perceives of its surroundings, expressed relative to where it stands. Agents do
 /// not know absolute positions as they do not need to.
-#[derive(Clone, Copy)]
-pub struct AgentView<'a> {
+///
+/// `S` is the type the states of neighbors have: the one of the model, e.g.
+/// `AgentView<'_, SocialForceModelState>`. Without it, as in `AgentView<'_>`, neighbors may have the
+/// state of any model.
+pub struct AgentView<'a, S = OperationalModelState> {
     world: EnvironmentQuery<'a>,
     agent: &'a GenericAgent,
     /// `None` in the common case, where neighbors are seen with their own state.
     neighbor_state_mapper: Option<&'a dyn NeighborStateMapper>,
+    state_type: PhantomData<S>,
 }
 
 impl<'a> AgentView<'a> {
@@ -152,29 +160,43 @@ impl<'a> AgentView<'a> {
             world,
             agent,
             neighbor_state_mapper: None,
+            state_type: PhantomData,
         }
     }
+}
 
-    /// The agent this is the view of. Not for models, but for those who implement views of their
-    /// own.
+impl<'a, S> AgentView<'a, S> {
+    /// The agent this is the view of. Models only need it to name the agent in messages.
     pub fn agent(&self) -> &'a GenericAgent {
         self.agent
     }
 
     /// All agents within `radius`, excluding this agent.
-    pub fn other_agents_in_range(&self, radius: f64) -> Result<Vec<NeighborView<'a>>> {
+    pub fn other_agents_in_range(&self, radius: f64) -> Result<Vec<NeighborView<'a, S>>>
+    where
+        S: AgentState,
+    {
         self.other_agents_in_range_if(radius, |_| Ok(true))
     }
 
     /// The agents within `radius` that `filter` accepts, excluding this agent.
+    ///
+    /// Fails with [`Error::WrongStateType`] if one of them has no state of type `S`. Those that
+    /// `filter` rejects may have any.
     pub fn other_agents_in_range_if(
         &self,
         radius: f64,
-        mut filter: impl FnMut(&NeighborView<'a>) -> Result<bool>,
-    ) -> Result<Vec<NeighborView<'a>>> {
+        mut filter: impl FnMut(&NeighborView<'_>) -> Result<bool>,
+    ) -> Result<Vec<NeighborView<'a, S>>>
+    where
+        S: AgentState,
+    {
         let here = self.agent.location;
         // Growing step by step from empty took a sixth of the time of a model in a dense crowd.
         let mut neighbors = Vec::with_capacity(64);
+        // A state of the wrong type does not end the search: if the mapper fails for one of the
+        // neighbors to come, that error is reported instead.
+        let mut other_type_found = false;
         // The grid searches by (x, y). Only filters out the asking agent itself plus applies a
         // quick z-filter - whether agents are "too far" away in z.
         self.world
@@ -184,21 +206,51 @@ impl<'a> AgentView<'a> {
                 {
                     return Ok(());
                 }
-                let neighbor = NeighborView {
-                    relative_position: candidate.location.xy() - here.xy(),
-                    state: match self.neighbor_state_mapper {
-                        Some(mapper) => NeighborState::Mapped(Box::new(
-                            mapper.map_to_current_state(&candidate.state)?,
-                        )),
-                        None => NeighborState::Stored(&candidate.state),
-                    },
-                    location: &candidate.location,
+                let relative_position = candidate.location.xy() - here.xy();
+                let location = &candidate.location;
+                let mut accepts = |state: &OperationalModelState| {
+                    let state = NeighborState::Stored(state);
+                    filter(&NeighborView {
+                        relative_position,
+                        state,
+                        location,
+                    })
                 };
-                if filter(&neighbor)? {
-                    neighbors.push(neighbor);
-                }
+                // Both branches look alike, but sharing more of them, with a `Result` of the state,
+                // took up to a sixth more cycles of a whole simulation.
+                let state = match self.neighbor_state_mapper {
+                    None => {
+                        if !accepts(&candidate.state)? {
+                            return Ok(());
+                        }
+                        let Ok(state) = S::of(&candidate.state) else {
+                            other_type_found = true;
+                            return Ok(());
+                        };
+                        NeighborState::Stored(state)
+                    }
+                    Some(mapper) => {
+                        let state = mapper.map_to_current_state(&candidate.state)?;
+                        if !accepts(&state)? {
+                            return Ok(());
+                        }
+                        let Ok(state) = S::of(&state) else {
+                            other_type_found = true;
+                            return Ok(());
+                        };
+                        NeighborState::Mapped(Box::new(state.clone()))
+                    }
+                };
+                neighbors.push(NeighborView {
+                    relative_position,
+                    state,
+                    location,
+                });
                 Ok(())
             })?;
+        if other_type_found {
+            return Err(Error::WrongStateType);
+        }
         Ok(neighbors)
     }
 
@@ -215,7 +267,7 @@ impl<'a> AgentView<'a> {
 
     /// Whether `neighbor` can be seen from here. In practice whether the direct path to the
     /// neighbor can be walked on the surface.
-    pub fn no_geometry_between(&self, neighbor: &NeighborView<'_>) -> Result<bool> {
+    pub fn no_geometry_between<T>(&self, neighbor: &NeighborView<'_, T>) -> Result<bool> {
         self.can_see(neighbor.location)
     }
 
@@ -226,7 +278,7 @@ impl<'a> AgentView<'a> {
 
     /// Wall segments within `distance` of the agent, relative to it. They are turned into
     /// [`WallView`]s one at a time, as they are asked for.
-    pub fn walls_in_range(&self, distance: f64) -> Result<impl Iterator<Item = WallView> + use<>> {
+    pub fn walls_in_range(&self, distance: f64) -> Result<impl Iterator<Item = WallView> + use<S>> {
         let origin = self.agent.location.xy();
         let segments = self
             .world
@@ -285,7 +337,7 @@ impl<'a> AgentView<'a> {
     pub fn with_neighbor_state_mapping<'b>(
         &self,
         states: &'b dyn NeighborStateMapper,
-    ) -> AgentView<'b>
+    ) -> AgentView<'b, S>
     where
         'a: 'b,
     {
@@ -294,12 +346,21 @@ impl<'a> AgentView<'a> {
             ..*self
         }
     }
+
+    /// The same view, but for a model whose agents have states of type `T`.
+    pub fn with_state_type<T>(&self) -> AgentView<'a, T> {
+        AgentView {
+            world: self.world,
+            agent: self.agent,
+            neighbor_state_mapper: self.neighbor_state_mapper,
+            state_type: PhantomData,
+        }
+    }
 }
 
 /// An [`AgentView`], which it dereferences to, plus what only holds for one step.
-#[derive(Clone, Copy)]
-pub struct AgentStep<'a> {
-    view: AgentView<'a>,
+pub struct AgentStep<'a, S = OperationalModelState> {
+    view: AgentView<'a, S>,
     /// Duration of the step in seconds.
     pub dt: f64,
 }
@@ -311,7 +372,9 @@ impl<'a> AgentStep<'a> {
             dt,
         }
     }
+}
 
+impl<'a, S> AgentStep<'a, S> {
     /// Unit vector along the route to the final target. Zero when the agent has already reached
     /// it.
     pub fn route_orientation(&self) -> Vector {
@@ -322,7 +385,7 @@ impl<'a> AgentStep<'a> {
     pub fn with_neighbor_state_mapping<'b>(
         &self,
         states: &'b dyn NeighborStateMapper,
-    ) -> AgentStep<'b>
+    ) -> AgentStep<'b, S>
     where
         'a: 'b,
     {
@@ -331,10 +394,18 @@ impl<'a> AgentStep<'a> {
             dt: self.dt,
         }
     }
+
+    /// The same step, but for a model whose agents have states of type `T`.
+    pub fn with_state_type<T>(&self) -> AgentStep<'a, T> {
+        AgentStep {
+            view: self.view.with_state_type(),
+            dt: self.dt,
+        }
+    }
 }
 
-impl<'a> Deref for AgentStep<'a> {
-    type Target = AgentView<'a>;
+impl<'a, S> Deref for AgentStep<'a, S> {
+    type Target = AgentView<'a, S>;
 
     fn deref(&self) -> &Self::Target {
         &self.view

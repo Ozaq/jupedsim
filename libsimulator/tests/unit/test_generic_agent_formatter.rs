@@ -5,7 +5,8 @@ use simulator::{
     operational_models::{
         AnticipationVelocityModelState, CollisionFreeSpeedModelState,
         CollisionFreeSpeedModelTordeux2016State, GeneralizedCentrifugalForceModelState,
-        OperationalModelState, SocialForceModelState,
+        MotivationCollisionFreeSpeedModelState, OperationalModelState, SocialForceModelState,
+        WarpDriverModelState,
     },
 };
 
@@ -77,5 +78,26 @@ fn formats_social_force_model_agent() {
     assert_eq!(
         SocialForceModelState::default().to_string(),
         "SFM[velocity=(0, 0), m=80, v0=0.8, tau=0.5, A_ped=2000, A_obst=2000, B=0.08, r=0.3]"
+    );
+}
+
+/// Not in the C++ suite.
+#[test]
+fn formats_motivation_collision_free_speed_model_agent() {
+    assert_eq!(
+        MotivationCollisionFreeSpeedModelState::default().to_string(),
+        "MotivationCollisionFreeSpeedModel[orientation=(1, 0), strengthNeighborRepulsion=8, \
+         rangeNeighborRepulsion=0.1, strengthGeometryRepulsion=5, rangeGeometryRepulsion=0.02, \
+         rangeXScale=20, rangeYScale=8, thetaMaxUpperBound=1.57, agentBuffer=0, timeGap=1, \
+         v0=1.2, radius=0.2, headingAngle=0]"
+    );
+}
+
+/// Not in the C++ suite.
+#[test]
+fn formats_warp_driver_model_agent() {
+    assert_eq!(
+        WarpDriverModelState::default().to_string(),
+        "WarpDriver[orientation=(0, 0), radius=0.15, v0=1.2]"
     );
 }

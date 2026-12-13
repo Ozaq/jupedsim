@@ -6,9 +6,7 @@ use pyo3::{
 };
 use simulator::{
     kernel::Vector,
-    operational_models::{
-        AnticipationVelocityModel, AnticipationVelocityModelState, OperationalModelState,
-    },
+    operational_models::{AnticipationVelocityModel, AnticipationVelocityModelState},
 };
 
 use crate::{
@@ -104,7 +102,6 @@ state_class! {
     ///     desired_speed: Maximum (free) walking speed of the agent [m/s].
     ///     radius: Radius of the agent [m].
     "AnticipationVelocityModelState" PyAnticipationVelocityModelState(AnticipationVelocityModelState),
-    anticipation_velocity, anticipation_velocity_mut,
     "(*, orientation=(0.0, 0.0), strength_neighbor_repulsion=8.0, range_neighbor_repulsion=0.1, wall_buffer_distance=0.1, anticipation_time=1.0, reaction_time=0.3, velocity=(0.0, 0.0), time_gap=1.06, desired_speed=1.2, radius=0.2)";
     orientation, set_orientation: Vector = orientation;
     strength_neighbor_repulsion, set_strength_neighbor_repulsion: f64 = strength_neighbor_repulsion;
