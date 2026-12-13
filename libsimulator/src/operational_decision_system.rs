@@ -92,12 +92,15 @@ impl OperationalDecisionSystem {
         model.seed_agent_state(state)
     }
 
-    /// The same with the copy that `copy` makes of the model.
+    /// For a fork of the simulation, with the copy that `copy` makes of the model.
     pub fn fork_with(
         &self,
         copy: impl FnOnce(&dyn OperationalModel) -> Result<Box<dyn OperationalModel>>,
     ) -> Result<Self> {
-        Ok(Self::new(copy(&**self.model("fork")?)?))
+        Ok(Self {
+            model: AtomicRefCell::new(copy(&**self.model("fork")?)?),
+            model_type: self.model_type,
+        })
     }
 
     fn model(&self, operation: &str) -> Result<AtomicRef<'_, Box<dyn OperationalModel>>> {
