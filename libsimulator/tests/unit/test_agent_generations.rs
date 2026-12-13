@@ -32,7 +32,6 @@ fn move_by_5(geometry: &Geometry) -> impl Fn(&GenericAgent, &mut GenericAgent) -
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn throwing_step_leaves_the_agents_as_they_were() {
     let room = room();
     let mut agents = AgentGenerations::new();
@@ -55,7 +54,6 @@ fn throwing_step_leaves_the_agents_as_they_were() {
 
 /// Not in the C++ suite.
 #[test]
-#[ignore = "needs the geometry"]
 fn a_step_keeps_the_generation_before() {
     let room = room();
     let mut agents = AgentGenerations::new();

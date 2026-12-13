@@ -192,6 +192,28 @@ impl SurfaceMesh {
         let second = self.next(first);
         [first, second, self.next(second)].map(|h| self.target(h))
     }
+
+    /// The upward unit normal of `f` (for a walkable mesh), zero if the face is degenerate.
+    ///
+    /// `CGAL::Polygon_mesh_processing::compute_face_normal`, down to the order of the operations.
+    pub fn face_normal(&self, f: FaceId) -> [f64; 3] {
+        // CGAL starts from the source of the halfedge, i.e. the last corner.
+        let [p1, p2, p0] = self.face_vertices(f).map(|v| self.point(v));
+        let v = [p2.x - p1.x, p2.y - p1.y, p2.z - p1.z];
+        let w = [p0.x - p1.x, p0.y - p1.y, p0.z - p1.z];
+        let cross = [
+            v[1] * w[2] - v[2] * w[1],
+            v[2] * w[0] - v[0] * w[2],
+            v[0] * w[1] - v[1] * w[0],
+        ];
+        // CGAL sums up the triangles of the face, so that there is no -0.
+        let [x, y, z] = cross.map(|c| 0.0 + 0.5 * c);
+        let norm = (x * x + y * y + z * z).sqrt();
+        if norm == 0.0 {
+            return [x, y, z];
+        }
+        [x / norm, y / norm, z / norm]
+    }
 }
 
 /// `start` and its successors until the cycle closes.

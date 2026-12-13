@@ -8,10 +8,10 @@ use simulator::geometry::validation::{PolygonMesh, normalise_and_validate_mesh};
 
 use crate::geometry_fixtures::corridor_ring;
 
-type Xyz = (f64, f64, f64);
+pub type Xyz = (f64, f64, f64);
 
 /// Adds a face for each triple of corners, which has to fit.
-fn surface(vertices: &[Xyz], faces: &[[u32; 3]]) -> Surface {
+pub fn surface(vertices: &[Xyz], faces: &[[u32; 3]]) -> Surface {
     let mut builder = SurfaceBuilder::new();
     for &(x, y, z) in vertices {
         builder.add_vertex(Point3 { x, y, z }).unwrap();
@@ -118,12 +118,12 @@ pub fn floor_with_ramp() -> Surface {
     surface(&vertices, &[[0, 1, 2], [0, 2, 3], [3, 2, 4], [3, 4, 5]])
 }
 
-type Quad = [Xyz; 4];
+pub type Quad = [Xyz; 4];
 
 /// Builds a mesh from quads given as corner coordinates, reusing a vertex whenever the same
 /// coordinates come up again. Without that sharing, quads meeting along an edge would stay
 /// topologically apart and neither the border walk nor the region flood would cross.
-fn quad_mesh(quads: impl IntoIterator<Item = Quad>) -> Surface {
+pub fn quad_mesh(quads: impl IntoIterator<Item = Quad>) -> Surface {
     let mut vertices: Vec<Xyz> = Vec::new();
     let mut faces = Vec::new();
     for quad in quads {

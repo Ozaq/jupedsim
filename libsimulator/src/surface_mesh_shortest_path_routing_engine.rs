@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Skeleton: remove with the last todo!().
-#![allow(dead_code, unused_variables)]
 
 use std::sync::Arc;
 
+use cgal_glue::{
+    ShortestPathTree,
+    shortest_path::{PathPoint, Simplex},
+};
+
 use crate::{
-    error::Result,
+    error::{Error, Result},
+    fmt::FmtDouble,
     geometry::{Geometry, Location},
-    kernel::{Point3, Vector},
+    kernel::{Point3, Vector, onto_xy},
+    mathematics::{clamp, min},
+    surface_mesh::{HalfedgeId, SurfaceMesh, VertexId},
 };
 
 /// Point-to-point shortest paths along the surface.
@@ -17,6 +23,16 @@ use crate::{
 pub struct SurfaceMeshShortestPathRoutingEngine {
     geometry: Arc<Geometry>,
     wall_clearance: f64,
+    /// The tree last built by `trace`, and its target.
+    last_tree: Option<(Point3, ShortestPathTree)>,
+}
+
+/// A point of a path.
+#[derive(Clone, Copy, Debug)]
+struct Step {
+    point: Point3,
+    /// Unit vector off a wall corner, zero where there is no corner.
+    into_the_open: Vector,
 }
 
 impl SurfaceMeshShortestPathRoutingEngine {
@@ -24,7 +40,17 @@ impl SurfaceMeshShortestPathRoutingEngine {
 
     /// `wall_clearance`: how far a route is held off the wall corners it turns on.
     pub fn new(geometry: Arc<Geometry>, wall_clearance: f64) -> Result<Self> {
-        todo!()
+        if wall_clearance < 0.0 {
+            return Err(Error::InvalidValue(format!(
+                "Wall clearance cannot be negative, got {}.",
+                FmtDouble(wall_clearance)
+            )));
+        }
+        Ok(Self {
+            geometry,
+            wall_clearance,
+            last_tree: None,
+        })
     }
 
     /// True iff `location` projects onto the walkable surface.
@@ -35,16 +61,145 @@ impl SurfaceMeshShortestPathRoutingEngine {
     /// Compute the shortest path from `source` to `target`, held off wall corners by the engine's
     /// wall clearance. Includes `source` as first and `target` as last element.
     pub fn get_shortest_path(&mut self, source: Point3, target: Point3) -> Result<Vec<Point3>> {
-        todo!()
+        self.trace(source, target)?
+            .into_iter()
+            .map(|step| self.held_off_the_wall(step))
+            .collect()
     }
 
     /// Unit vector from `from` along the route to `to`, projected to x/y. Zero once `from` has
     /// reached `to`.
     pub fn get_orientation(&mut self, from: &Location, to: &Location) -> Result<Vector> {
-        todo!()
+        let here = onto_xy(from.position_3d());
+        // CGAL sets a point wherever the way crosses a triangle edge: head for the first one "far
+        // enough" away.
+        for step in self.trace(from.position_3d(), to.position_3d())? {
+            let towards = onto_xy(self.held_off_the_wall(step)?) - here;
+            if !towards.is_zero_length() {
+                return Ok(towards.normalized());
+            }
+        }
+        // The way heads for where it already is: nowhere left to go.
+        Ok(Vector::ZERO)
     }
 
     pub fn wall_clearance(&self) -> f64 {
         self.wall_clearance
     }
+
+    /// Where `p` sits on the surface. Fails naming `what` if it sits nowhere.
+    fn on_surface(&self, p: Point3, what: &str) -> Result<Point3> {
+        match self.geometry.face_below(p)? {
+            Some(below) => Ok(below.point),
+            None => Err(Error::InvalidValue(format!(
+                "GetShortestPath(): {what} does not project onto the walkable surface."
+            ))),
+        }
+    }
+
+    fn trace(&mut self, source: Point3, target: Point3) -> Result<Vec<Step>> {
+        let source = self.on_surface(source, "source")?;
+        let last_tree = self.last_tree.take().filter(|(last, _)| *last == target);
+        let (_, tree) = match last_tree {
+            Some(last) => self.last_tree.insert(last),
+            None => {
+                let below = self.on_surface(target, "target")?;
+                let tree = ShortestPathTree::new(self.geometry.surface(), below)?;
+                self.last_tree.insert((target, tree))
+            }
+        };
+
+        let mesh = self.geometry.mesh();
+        let path = tree.trace(source)?;
+        path.into_iter()
+            .map(
+                |PathPoint {
+                     on,
+                     index,
+                     t,
+                     point,
+                 }| {
+                    Ok(match on {
+                        Simplex::Halfedge => {
+                            let t =
+                                held_off_the_walls(mesh, HalfedgeId(index), t, self.wall_clearance);
+                            Step {
+                                point: tree.point_on_halfedge(index, t)?,
+                                into_the_open: Vector::ZERO,
+                            }
+                        }
+                        Simplex::Vertex => Step {
+                            point,
+                            into_the_open: out_of_the_corner(mesh, VertexId(index)),
+                        },
+                        _ => Step {
+                            point,
+                            into_the_open: Vector::ZERO,
+                        },
+                    })
+                },
+            )
+            .collect()
+    }
+
+    /// A corner moved into the open by the wall clearance, put back onto the surface. Other points
+    /// stay where they are.
+    fn held_off_the_wall(&self, step: Step) -> Result<Point3> {
+        // Back onto the surface: beside a corner the floor may climb, and the route has to stay on
+        // the storey the corner belongs to. Half a metre is far more than the clearance can climb
+        // and far less than one storey.
+        const SAME_STOREY: f64 = 0.5;
+        let corner = step.point;
+        if step.into_the_open.is_zero_length() {
+            return Ok(corner);
+        }
+        let moved = onto_xy(corner) + step.into_the_open * self.wall_clearance;
+        let located = self
+            .geometry
+            .get_location_near_z(moved, corner.z, SAME_STOREY)?;
+        Ok(located.map_or(
+            Point3 {
+                x: moved.x,
+                y: moved.y,
+                z: corner.z,
+            },
+            |location| location.position_3d(),
+        ))
+    }
+}
+
+/// The border halfedge that points to `v`, if there is a wall at `v`.
+fn border_at(mesh: &SurfaceMesh, v: VertexId) -> Option<HalfedgeId> {
+    mesh.halfedges_around_target(mesh.vertex_halfedge(v)?)
+        .find(|&h| mesh.is_border(h))
+}
+
+/// Where the open lies at a corner: opposite the two walls that meet there.
+///
+/// Both walls end at the corner, so a point on their bisector is that far from either. Which of the
+/// two directions is the open one needs no test: a geodesic only turns around a corner the walkable
+/// area bends away from, so the free side is always the wider one. Judged in plan, like everything a
+/// model is told.
+fn out_of_the_corner(mesh: &SurfaceMesh, v: VertexId) -> Vector {
+    let Some(border) = border_at(mesh, v) else {
+        // An interior vertex: the way bends over a fold, there is no wall to avoid.
+        return Vector::ZERO;
+    };
+    let here = mesh.point_xy(v);
+    let along = (mesh.point_xy(mesh.source(border)) - here).normalized();
+    let onwards = (mesh.point_xy(mesh.target(mesh.next(border))) - here).normalized();
+    // A straight wall running through has no corner to step around.
+    (along + onwards).normalized() * -1.0
+}
+
+/// The crossing of `e` at `t`, held off whichever of its ends is a wall. `t` runs from 0 at the
+/// source of `e` to 1 at its target.
+fn held_off_the_walls(mesh: &SurfaceMesh, e: HalfedgeId, t: f64, wall_clearance: f64) -> f64 {
+    let (source, target) = (mesh.source(e), mesh.target(e));
+    let length = (mesh.point_xy(target) - mesh.point_xy(source)).norm();
+    let margin = min(wall_clearance / length, 0.5);
+    let is_wall = |v| border_at(mesh, v).is_some();
+    let low = if is_wall(source) { margin } else { 0.0 };
+    let high = if is_wall(target) { 1.0 - margin } else { 1.0 };
+    clamp(t, low, high)
 }

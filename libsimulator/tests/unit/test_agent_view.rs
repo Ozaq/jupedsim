@@ -85,7 +85,6 @@ fn assert_near(a: f64, b: f64) {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn other_agents_in_range_excludes_self() {
     let room = open_geometry();
     let env = Environment::on_the_floor(&room.geometry, &[(0., 0.)]);
@@ -94,7 +93,6 @@ fn other_agents_in_range_excludes_self() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn other_agents_in_range_no_filter_returns_all_in_radius() {
     let room = open_geometry();
     let positions = [(0., 0.), (1., 0.), (0., 1.), (-1., 0.)];
@@ -104,7 +102,6 @@ fn other_agents_in_range_no_filter_returns_all_in_radius() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn other_agents_in_range_custom_filter_rejects_all() {
     let room = open_geometry();
     let env = Environment::on_the_floor(&room.geometry, &[(0., 0.), (1., 0.), (0., 1.)]);
@@ -116,7 +113,6 @@ fn other_agents_in_range_custom_filter_rejects_all() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn other_agents_in_range_custom_filter_selects_subset() {
     let room = open_geometry();
     // The last one is filtered out.
@@ -132,7 +128,6 @@ fn other_agents_in_range_custom_filter_selects_subset() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn no_geometry_between_filters_occluded_agents() {
     let room = walled_geometry();
     // The second is behind the wall, the third on the same side as the querying agent.
@@ -147,7 +142,6 @@ fn no_geometry_between_filters_occluded_agents() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn other_agents_in_range_custom_filter_receives_no_self() {
     let room = open_geometry();
     let env = Environment::on_the_floor(&room.geometry, &[(0., 0.), (1., 0.)]);
@@ -162,7 +156,6 @@ fn other_agents_in_range_custom_filter_receives_no_self() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn other_agents_in_range_out_of_radius_not_returned() {
     let room = open_geometry();
     let env = Environment::on_the_floor(&room.geometry, &[(0., 0.), (50., 0.)]);
@@ -171,7 +164,6 @@ fn other_agents_in_range_out_of_radius_not_returned() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn agents_on_the_same_position_see_each_other() {
     let room = open_geometry();
     let env = Environment::on_the_floor(&room.geometry, &[(3., 4.), (3., 4.)]);
@@ -187,7 +179,6 @@ fn agents_on_the_same_position_see_each_other() {
 /// Every other test here queries from (0, 0) and would not notice a centre that silently defaults
 /// to the origin.
 #[test]
-#[ignore = "needs the geometry"]
 fn other_agents_in_range_centres_on_the_querying_agent_not_the_origin() {
     let room = open_geometry();
     // Its actual neighbor, and a decoy next to the origin.
@@ -200,7 +191,6 @@ fn other_agents_in_range_centres_on_the_querying_agent_not_the_origin() {
 
 /// Not in the C++ suite.
 #[test]
-#[ignore = "needs the geometry"]
 fn neighbors_are_seen_through_the_mapper() {
     struct ToSocialForce;
     impl NeighborStateMapper for ToSocialForce {
@@ -225,7 +215,6 @@ fn neighbors_are_seen_through_the_mapper() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn walls_in_range_are_relative_to_the_agent() {
     let room = walled_geometry();
     let position = Point::new(-1.0, 2.0);
@@ -255,7 +244,6 @@ fn walls_in_range_are_relative_to_the_agent() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn wall_view_projects_onto_the_wall_and_points_back_at_the_agent() {
     let room = walled_geometry();
     let env = Environment::on_the_floor(&room.geometry, &[(-1.0, 2.0)]);
@@ -271,7 +259,6 @@ fn wall_view_projects_onto_the_wall_and_points_back_at_the_agent() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn walls_ahead_are_relative_to_the_agent() {
     let room = walled_geometry();
     let env = Environment::on_the_floor(&room.geometry, &[(-1.0, 2.0)]);
@@ -291,7 +278,6 @@ fn walls_ahead_are_relative_to_the_agent() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn walls_ahead_beyond_the_look_ahead_are_not_seen() {
     let room = walled_geometry();
     let env = Environment::on_the_floor(&room.geometry, &[(-1.0, 2.0)]);
@@ -303,7 +289,6 @@ fn walls_ahead_beyond_the_look_ahead_are_not_seen() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn walls_ahead_see_the_wall_beside_the_agent() {
     // Walking along the wall block's near face (x = 0.9), 0.2 to the side of it.
     let room = walled_geometry();
@@ -319,7 +304,6 @@ fn walls_ahead_see_the_wall_beside_the_agent() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn walls_ahead_see_a_corner_the_centre_line_misses() {
     // Walking down past the block's top corner (0.9, 50), 0.15 beside it: the centre line stays in
     // the walkable area, the right-hand line crosses the block's top edge.
@@ -336,7 +320,6 @@ fn walls_ahead_see_a_corner_the_centre_line_misses() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn walls_ahead_keep_distinct_walls_in_a_corner() {
     // Walking along the top wall (y = 100) towards the right wall (x = 100): the centre and the
     // right-hand line leave through x = 100, the left-hand line would start behind y = 100.
@@ -356,7 +339,6 @@ fn walls_ahead_keep_distinct_walls_in_a_corner() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn walls_ahead_report_a_corner_as_a_point_wall() {
     // The centre line leaves exactly through the corner (100, 100), 5 away; the side lines leave
     // through the two walls that meet there.
@@ -375,7 +357,6 @@ fn walls_ahead_report_a_corner_as_a_point_wall() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn walls_ahead_without_a_direction_see_no_wall() {
     // 0.2 beside the block's near face, but with nowhere to look.
     let room = walled_geometry();
@@ -385,7 +366,6 @@ fn walls_ahead_without_a_direction_see_no_wall() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn agents_on_another_storey_are_not_neighbours() {
     // Two floors sharing a footprint, one agent on each, standing at the same (x, y) three metres
     // apart in height. The neighbourhood grid searches by (x, y) and offers them to each other; one
@@ -398,7 +378,6 @@ fn agents_on_another_storey_are_not_neighbours() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn agents_on_the_same_storey_still_are() {
     // The same geometry, both agents on the lower floor: the filter must not swallow those.
     let floors = geometry_fixtures::stacked_floors((0., 0.), (10., 10.), 3.0);
@@ -407,7 +386,6 @@ fn agents_on_the_same_storey_still_are() {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn a_neighbour_close_enough_to_touch_can_still_be_on_another_storey() {
     // A mezzanine 1.5 m up, so the height band keeps both as candidates and what has to tell them
     // apart is which sheet each stands on. Nothing is between them in plan either: no wall on

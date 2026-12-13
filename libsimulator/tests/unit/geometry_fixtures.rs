@@ -11,13 +11,13 @@ use simulator::{
     polygon::{PolyWithHoles, Ring},
 };
 
-type Xy = (f64, f64);
+pub type Xy = (f64, f64);
 
-fn ring(points: &[Xy]) -> Ring {
+pub fn ring(points: &[Xy]) -> Ring {
     points.iter().map(|&(x, y)| Point::new(x, y)).collect()
 }
 
-fn edge((x1, y1): Xy, (x2, y2): Xy) -> LineSegment {
+pub fn edge((x1, y1): Xy, (x2, y2): Xy) -> LineSegment {
     LineSegment::new(Point::new(x1, y1), Point::new(x2, y2))
 }
 
@@ -412,4 +412,19 @@ pub fn corridor_ring() -> Ring {
     }
     points.push((0., WIDTH));
     ring(&points)
+}
+
+/// Reproducible random numbers (SplitMix64).
+pub struct Random(pub u64);
+
+impl Random {
+    /// Uniform in [`low`, `high`).
+    pub fn uniform(&mut self, low: f64, high: f64) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        low + (high - low) * ((z >> 11) as f64 / (1_u64 << 53) as f64)
+    }
 }

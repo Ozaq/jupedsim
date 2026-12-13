@@ -21,7 +21,6 @@ fn make_agent(state: impl Into<OperationalModelState>) -> GenericAgent {
 }
 
 #[test]
-#[ignore = "needs the geometry"]
 fn formats_the_name() {
     let mut agent = make_agent(CollisionFreeSpeedModelState::default());
     agent.name = "anna".to_owned();
@@ -32,7 +31,6 @@ fn formats_the_name() {
 // C++ prints.
 
 #[test]
-#[ignore = "needs the geometry"]
 fn formats_generalized_centrifugal_force_model_agent() {
     let agent = make_agent(GeneralizedCentrifugalForceModelState::default());
     assert_eq!(
