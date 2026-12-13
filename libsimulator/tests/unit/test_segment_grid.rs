@@ -277,3 +277,20 @@ fn cells_with_two_ls_middle() {
     };
     assert_near_cells(&grid, &cells, &[left, right]);
 }
+
+#[test]
+fn long_walls_on_a_grid_line_touch_every_cell() {
+    let length = 150 * i64::from(CELL_EXTEND);
+    let along = || (0..=150).map(|i| i * i64::from(CELL_EXTEND));
+    let vertical: BTreeSet<Cell> = along().map(|y| Cell { x: 40, y }).collect();
+    let horizontal: BTreeSet<Cell> = along().map(|x| Cell { x, y: 40 }).collect();
+    let end = length as f64;
+    assert_eq!(
+        cells_from_line_segment(edge((40., 0.), (40., end))),
+        vertical
+    );
+    assert_eq!(
+        cells_from_line_segment(edge((0., 40.), (end, 40.))),
+        horizontal
+    );
+}

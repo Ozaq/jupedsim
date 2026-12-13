@@ -175,6 +175,9 @@ The error goes one way: `no_geometry_between` and `agents_in_range` may say "fre
   the gap it steps into a thin wall and `iterate()` fails with "path hit a wall" (reproduced with a
   520 m wall, dt 0.1, speed 6 m/s; not with dt 0.05 and 1.4 m/s from the same place).
 
+The port never had the bug (V7). Both versions now have the same test for it. The fix for the C++ is on the
+local branch `fix-gaps-in-long-walls`, based on `upstream/master`; with it, V7 is no deviation any more.
+
 ## Journal
 
 ### 2026-12-13
