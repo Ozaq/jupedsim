@@ -22,7 +22,7 @@ python scripts/rust_port/golden.py compare ../rust-port-golden/cpp.npz ../rust-p
 | Command | Effect |
 |---------|--------|
 | `list` | scenarios with group and description |
-| `record --out F [--only P ...] [--jobs N]` | run scenarios, write `F` (`.npz`); `P` is a name, a glob or a group (`models`, `steering`, `routes`, `custom`, `large`, `queries`); exit 1 if a scenario raised or crashed (the file is written anyway) |
+| `record --out F [--only P ...] [--jobs N] [--worker-count N]` | run scenarios, with that many worker threads for each simulation (Rust build only), write `F` (`.npz`); `P` is a name, a glob or a group (`models`, `steering`, `routes`, `custom`, `large`, `queries`); exit 1 if a scenario raised or crashed (the file is written anyway) |
 | `compare A B [--timings] [--common]` | per scenario `identical` or the first difference; exit 1 on any; `--common` skips scenarios missing in one file, e.g. after `--only`; `--timings` prints wall-clock |
 | `show F NAME [--grep TEXT]` | print the query log of a scenario in readable form |
 

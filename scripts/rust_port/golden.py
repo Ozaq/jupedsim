@@ -9,6 +9,7 @@ recordings bit by bit.
 
     python golden.py list
     python golden.py record --out cpp.npz [--only PATTERN ...] [--jobs N]
+                            [--worker-count N]
     python golden.py compare cpp.npz rust.npz
 
 Only the public Python API is used. Which build is recorded is decided by
@@ -270,8 +271,9 @@ def _f64_bits(rows: list[list[float]], ncols: int) -> np.ndarray:
 class Ctx:
     """Collects everything one scenario does; passed to scenario functions."""
 
-    def __init__(self, sc: Scenario):
+    def __init__(self, sc: Scenario, worker_count: int = 0):
         self.sc = sc
+        self.worker_count = worker_count
         self.sim = None
         self.stride = sc.stride
         self._base: dict[str, int | None] = {
@@ -307,6 +309,9 @@ class Ctx:
     # ---- construction helpers --------------------------------------------
     def make_sim(self, **kw):
         jps = _jps()
+        # Builds without workers can be recorded, too.
+        if self.worker_count:
+            kw["worker_count"] = self.worker_count
         self.sim = jps.Simulation(**kw)
         return self.sim
 
@@ -544,9 +549,9 @@ def _unblob(a: np.ndarray) -> str:
 # --------------------------------------------------------------------------
 
 
-def run_scenario_here(name: str) -> dict[str, np.ndarray]:
+def run_scenario_here(name: str, worker_count: int) -> dict[str, np.ndarray]:
     sc = next(s for s in SCENARIOS if s.name == name)
-    ctx = Ctx(sc)
+    ctx = Ctx(sc, worker_count)
     try:
         sc.fn(ctx)
     except Exception as e:
@@ -593,7 +598,9 @@ def cmd_list(args) -> int:
     return 0
 
 
-def _run_child(name: str, tmp: str) -> tuple[str, dict | None, str, float]:
+def _run_child(
+    name: str, tmp: str, worker_count: int
+) -> tuple[str, dict | None, str, float]:
     out = os.path.join(tmp, name.replace("/", "_") + ".npz")
     t = time.perf_counter()
     proc = subprocess.run(
@@ -605,6 +612,7 @@ def _run_child(name: str, tmp: str) -> tuple[str, dict | None, str, float]:
             "_child",
             name,
             out,
+            str(worker_count),
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -634,7 +642,7 @@ def cmd_record(args) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             for name, data, stderr, wall in pool.map(
-                lambda s: _run_child(s.name, tmp), scenarios
+                lambda s: _run_child(s.name, tmp, args.worker_count), scenarios
             ):
                 if data is None:
                     failed += 1
@@ -683,7 +691,7 @@ def _crash_record(name: str, message: str) -> dict[str, np.ndarray]:
 
 
 def cmd_child(args) -> int:
-    data = run_scenario_here(args.name)
+    data = run_scenario_here(args.name, args.worker_count)
     np.savez(args.out, **data)
     return 0
 
@@ -1124,6 +1132,13 @@ def main(argv: list[str] | None = None) -> int:
         default=1,
         help="scenarios in parallel (wall-clock values get noisy)",
     )
+    r.add_argument(
+        "--worker-count",
+        type=int,
+        default=0,
+        metavar="N",
+        help="worker_count of the simulations; must not change the results",
+    )
     r.set_defaults(fn=cmd_record)
     c = sub.add_parser("compare", help="compare two recordings bit by bit")
     c.add_argument("a")
@@ -1146,6 +1161,7 @@ def main(argv: list[str] | None = None) -> int:
     ch = sub.add_parser("_child")
     ch.add_argument("name")
     ch.add_argument("out")
+    ch.add_argument("worker_count", type=int)
     ch.set_defaults(fn=cmd_child)
     args = p.parse_args(argv)
     return args.fn(args)
