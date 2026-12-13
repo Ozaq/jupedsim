@@ -51,6 +51,24 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --release --workspace --locked --no-fail-fast
+      # The same tests with overflow checks and debug assertions, which release builds leave out.
+      - name: Tests with checks
+        run: cargo test --profile checked --workspace --locked --no-fail-fast
+
+  deny:
+    name: Licences and advisories (${{ matrix.checks }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        checks: [advisories, bans licenses sources]
+    # A new advisory is no reason to fail a change that did not cause it.
+    continue-on-error: ${{ matrix.checks == 'advisories' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check ${{ matrix.checks }}
 
   wheel:
     name: Wheel on ${{ matrix.os }}

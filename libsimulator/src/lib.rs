@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! The JuPedSim simulator core.
 
+#![forbid(unsafe_code)]
+// What fails is an error for the caller. Tests may panic, see clippy.toml.
+#![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 pub mod aabb;
 pub mod agent_generations;
 pub mod agent_removal_system;

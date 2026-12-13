@@ -307,8 +307,8 @@ fn reports_the_travel_times_to_a_stage() {
         origin, cell_size, ..
     } = grid.info;
     assert!(origin.x <= 0.0 && origin.y <= 0.0);
-    assert!(origin.x + grid.info.width as f64 * cell_size >= 20.0);
-    assert!(origin.y + grid.info.height as f64 * cell_size >= 20.0);
+    assert!(origin.x + f64::from(grid.info.width) * cell_size >= 20.0);
+    assert!(origin.y + f64::from(grid.info.height) * cell_size >= 20.0);
     assert_eq!(time_at(grid, (0.5, 10.)), 0.0, "inside the exit");
     assert!(time_at(grid, (19.5, 10.)) > time_at(grid, (10., 10.)));
     assert!(time_at(grid, (10., 10.)) > 0.0);

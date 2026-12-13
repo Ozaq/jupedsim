@@ -109,15 +109,17 @@ impl RegionGrid {
         // i64::MAX / MIN, and such a point is simply not covered.
         let col = lattice[0].checked_sub(self.offset[0])?;
         let row = lattice[1].checked_sub(self.offset[1])?;
-        let inside =
-            col >= 0 && row >= 0 && col < self.grid.width as i64 && row < self.grid.height as i64;
+        let inside = col >= 0
+            && row >= 0
+            && col < i64::from(self.grid.width)
+            && row < i64::from(self.grid.height);
         inside.then(|| row as u32 * self.grid.width + col as u32)
     }
 
     fn lattice(&self, cell: u32) -> [i64; 2] {
         [
-            (cell % self.grid.width) as i64 + self.offset[0],
-            (cell / self.grid.width) as i64 + self.offset[1],
+            i64::from(cell % self.grid.width) + self.offset[0],
+            i64::from(cell / self.grid.width) + self.offset[1],
         ]
     }
 

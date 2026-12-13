@@ -383,7 +383,7 @@ mod tests {
                 n += 1;
             }
         }
-        let mean = sum / n as f64;
+        let mean = sum / f64::from(n);
         // Measured: max 7.3 deg, mean 2.0 deg. The error decays with
         // distance: max ~7 deg within 10 cells, ~5 deg at 10-20, ~2.5 deg
         // beyond 40. The bounds sit just above.
@@ -421,7 +421,7 @@ mod tests {
                 n += 1;
             }
         }
-        let mean = sum / n as f64;
+        let mean = sum / f64::from(n);
         // Measured: max 7.0 deg, mean 1.8 deg.
         assert!(max < 7.5, "max gradient angle error {max:.2} deg");
         assert!(mean < 2.0, "mean gradient angle error {mean:.2} deg");

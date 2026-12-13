@@ -51,8 +51,8 @@ impl GridParams {
     /// World centre of cell `idx` (row-major).
     pub fn cell_center(&self, idx: u32) -> (f64, f64) {
         (
-            self.origin[0] + (idx % self.width) as f64 * self.cell_size + self.cell_size * 0.5,
-            self.origin[1] + (idx / self.width) as f64 * self.cell_size + self.cell_size * 0.5,
+            self.origin[0] + f64::from(idx % self.width) * self.cell_size + self.cell_size * 0.5,
+            self.origin[1] + f64::from(idx / self.width) * self.cell_size + self.cell_size * 0.5,
         )
     }
 }
@@ -241,8 +241,8 @@ pub fn cells_inside_polygon(grid: &GridParams, polygon: &Polygon<f64>) -> Vec<u3
     };
     let (min, max) = (bbox.min(), bbox.max());
     let (lo, hi) = (grid.cell_of(min.x, min.y), grid.cell_of(max.x, max.y));
-    let (c0, c1) = (lo[0].max(0), hi[0].min(grid.width as i64 - 1));
-    let (r0, r1) = (lo[1].max(0), hi[1].min(grid.height as i64 - 1));
+    let (c0, c1) = (lo[0].max(0), hi[0].min(i64::from(grid.width) - 1));
+    let (r0, r1) = (lo[1].max(0), hi[1].min(i64::from(grid.height) - 1));
 
     // Row-major order, so the result is sorted and unique.
     let mut cells: Vec<u32> = Vec::new();
@@ -584,7 +584,7 @@ mod tests {
         assert_eq!(ground.origin, [0.0, 0.0]);
         assert_eq!(upper.origin[0], 12.25, "snapped down onto the lattice");
         assert!(
-            upper.origin[0] + upper.width as f64 * 0.25 >= 17.3,
+            upper.origin[0] + f64::from(upper.width) * 0.25 >= 17.3,
             "covers the box"
         );
 

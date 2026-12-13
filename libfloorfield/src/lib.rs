@@ -16,6 +16,9 @@
 //! first use with the Fast Sweeping Method and kept until a speed field it is
 //! solved with changes; it is then solved again on its next query.
 
+#![forbid(unsafe_code)]
+#![warn(clippy::unwrap_used)]
+
 pub mod fsm;
 pub mod geometry;
 pub mod multi_region;
