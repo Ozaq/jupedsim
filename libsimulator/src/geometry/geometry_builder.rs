@@ -9,7 +9,7 @@ use cgal_glue::{
 };
 
 use super::{
-    Region2d, RegionGraph2d, RegionId, RegionSplit, SeamEdge,
+    Region2d, RegionGraph2d, RegionId, RegionSplit, RingEdge,
     rings::{as_polygon, polygon_as_rings},
     validation::{
         DisplayPoint, find_clearance_violation, find_edge_clearance_violation, is_walkable_normal,
@@ -556,13 +556,13 @@ fn checked_connector(corners: [Point3; 4]) -> Result<PolyWithHoles> {
     Ok(poly_with_holes)
 }
 
-fn find_seam_edge(polygon: &PolyWithHoles, a: Point, b: Point) -> Result<SeamEdge> {
+fn find_seam_edge(polygon: &PolyWithHoles, a: Point, b: Point) -> Result<RingEdge> {
     polygon
         .rings()
         .enumerate()
         .find_map(|(ring, points)| {
             let index = successive_pairs(points).position(|edge| edge == [a, b] || edge == [b, a]);
-            Some(SeamEdge {
+            Some(RingEdge {
                 ring,
                 index: index?,
             })

@@ -32,7 +32,7 @@ use rings::{as_rings, polygon_as_rings, ring_as_rings};
 
 pub use area_piece::AreaPiece;
 pub use clearance_field::ClearanceField;
-pub use floorfield::RegionId;
+pub use floorfield::{RegionId, RingEdge};
 pub use geometry_builder::GeometryBuilder;
 pub use location::{Location, Walk};
 pub use region_split::{RegionMap, RegionSplit, split_into_regions};
@@ -57,26 +57,16 @@ pub struct FaceLocation {
     pub point: Point3,
 }
 
-/// Seam as edge:
-/// - ring 0 is boundary, ring k is hole k-1.
-/// - edge goes from vertex index to successor.
-/// - source region is always left of seam.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SeamEdge {
-    pub ring: usize,
-    pub index: usize,
-}
-
 /// One region of a [`RegionGraph2d`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Region2d {
     pub polygon: PolyWithHoles,
     /// The seams of the region, each with the id of the region behind it, in the order they were
-    /// added.
+    /// added. The region itself lies to the left of its seams.
     ///
     /// Note: There is always at most 1 connection between 2 regions as regions are connected via
     /// connectors which add a region of their own.
-    pub seams: Vec<(RegionId, SeamEdge)>,
+    pub seams: Vec<(RegionId, RingEdge)>,
 }
 
 /// The regions, by id.

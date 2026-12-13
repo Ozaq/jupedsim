@@ -113,12 +113,10 @@ fn to_floorfield(geometry: &Geometry) -> Result<RegionGraph> {
             .map(RegionId)
             .zip(graph)
             .flat_map(|(from, region)| {
-                region.seams.iter().map(move |&(to, edge)| Seam {
-                    from,
-                    to,
-                    ring: edge.ring as u32,
-                    index: edge.index as u32,
-                })
+                region
+                    .seams
+                    .iter()
+                    .map(move |&(to, edge)| Seam { from, to, edge })
             })
             .collect(),
     })

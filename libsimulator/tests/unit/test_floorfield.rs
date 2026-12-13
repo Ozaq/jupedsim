@@ -43,13 +43,12 @@ fn to_floorfield(geometry: &Geometry) -> RegionGraph {
             outer: to_ring(&polygon.outer),
             holes: polygon.holes.iter().map(|hole| to_ring(hole)).collect(),
         });
-        out.seams
-            .extend(region.seams.iter().map(|&(to, seam)| Seam {
-                from,
-                to,
-                ring: seam.ring.try_into().unwrap(),
-                index: seam.index.try_into().unwrap(),
-            }));
+        out.seams.extend(
+            region
+                .seams
+                .iter()
+                .map(|&(to, edge)| Seam { from, to, edge }),
+        );
     }
     out
 }
@@ -446,7 +445,7 @@ fn errors_become_exceptions() {
     assert!(field_of(&graph, 1e-5).is_err(), "grid too large");
 
     let mut no_such_edge = graph.clone();
-    no_such_edge.seams[0].index = 99;
+    no_such_edge.seams[0].edge.index = 99;
     assert!(field_of(&no_such_edge, 0.1).is_err());
     let mut one_direction_only = graph;
     one_direction_only.seams.pop();

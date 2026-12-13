@@ -69,17 +69,30 @@ pub struct Region {
     pub holes: Vec<Ring>,
 }
 
-/// Region `from` opens into region `to` through edge `index` of its ring
-/// `ring` (ring 0 is the outer boundary, ring k is hole k - 1; edge i runs
-/// from point i to point i + 1, the last one closing the ring). Every seam
-/// is given in both directions, each through the edge of its own `from`
-/// region. Seam edges are portals; all other edges are walls.
+impl Region {
+    /// The outer boundary, then the holes.
+    pub fn rings(&self) -> impl Iterator<Item = &Ring> {
+        std::iter::once(&self.outer).chain(&self.holes)
+    }
+}
+
+/// An edge of a region: the one from point `index` of a ring to the next
+/// point, where the first point follows the last one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RingEdge {
+    /// 0 is the outer boundary, k is hole k - 1.
+    pub ring: usize,
+    pub index: usize,
+}
+
+/// Region `from` opens into region `to` through `edge`, one of its own. Every
+/// seam is given in both directions. Seam edges are portals; all other edges
+/// are walls.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Seam {
     pub from: RegionId,
     pub to: RegionId,
-    pub ring: u32,
-    pub index: u32,
+    pub edge: RingEdge,
 }
 
 /// Regions and the seams joining them: the input of a multi-region floor
@@ -290,22 +303,24 @@ pub(crate) mod test_support {
         }
     }
 
+    pub fn edge(ring: usize, index: usize) -> RingEdge {
+        RingEdge { ring, index }
+    }
+
     /// Regions `a` and `b` joined through outer edges `edge_a` and `edge_b`:
     /// the seam in both directions.
-    pub fn join(a: usize, edge_a: u32, b: usize, edge_b: u32) -> [Seam; 2] {
+    pub fn join(a: usize, edge_a: usize, b: usize, edge_b: usize) -> [Seam; 2] {
         let (a, b) = (RegionId(a), RegionId(b));
         [
             Seam {
                 from: a,
                 to: b,
-                ring: 0,
-                index: edge_a,
+                edge: edge(0, edge_a),
             },
             Seam {
                 from: b,
                 to: a,
-                ring: 0,
-                index: edge_b,
+                edge: edge(0, edge_b),
             },
         ]
     }
