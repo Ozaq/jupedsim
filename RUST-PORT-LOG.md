@@ -56,6 +56,8 @@ D5. **Stubs checked in** rather than generated: pybind11-stubgen cannot type PyO
 | V2 | A vertical mesh face under a query is an error; in C++ undefined behaviour | no null dereference in Rust |
 | V3 | Overloads got names: `no_geometry_along`, `reroute_to_stage`, `add_steered_agent`, ... | Rust has no overloading (core only, Python unchanged) |
 | V4 | Own Perfetto trace writer: no 8 MB ring buffer that drops events, threads and process are named, thread ids are not those of the OS | replaces the Perfetto SDK; same categories, slices and temp file handling |
+| V5 | An infinite distance in wall queries is an error, not a segfault | see C2; being added in the geometry port |
+| V6 | Warp driver stepping with negative `num_samples` (only without the constraint check) gives `InvalidValue`; C++ throws `std::length_error` | no equivalent exception |
 
 C++ tests not ported, because they test C++ mechanics only: the static asserts of `kernel.hpp` and
 `CgalAccessorsExposeStorage`, the move half of `UniqueId.CanBeMovedAndCopied`,
@@ -69,11 +71,13 @@ the main session reproduced it; the others are as reported by the harness agent.
 | # | Finding | In Rust |
 |---|---|---|
 | C1 | `Region.at("a", 1)` and `Region.at(None, 1)` crash the interpreter with a segfault (first one confirmed) | must raise instead; a crash is not reproduced |
-| C2 | `add_agent` with `radius=inf` segfaults for the social force and warp driver models | to be decided when the cause is known |
+| C2 | `add_agent` with `radius=inf` segfaults for social force and warp driver: these have no upper bound on the radius, and CGAL's `Surface_sweep_2` dereferences null for an infinite wall query | must raise instead, see V5 |
 | C3 | `agents_in_range(loc, d)` practically hangs for `d` >= 1e6 or `inf`: it visits every grid cell in range | reproduced |
 | C4 | `agents_in_range(loc, -1.0)` returns agents, as the distance is squared | reproduced |
 | C5 | `step.no_geometry_between((1e9, 1e9))` does not return in useful time | to be checked |
 | C7 | `LineSegment::lot_point` is declared but not defined; `NeighborhoodSearch::remove_agent` is unused | dropped |
+| C8 | Social force and warp driver accept `radius = NaN`, as every comparison is false | reproduced |
+| C9 | GCFM (often) and social force (once) can compute a NaN movement, mostly with overlapping agents; the next step fails with "point (nan, nan) is outside the bounding box". Cause not traced | reproduced |
 | C6 | Social force, 1100 agents, dt 0.02: `move_on_surface(): path hit a wall` after 436 iterations | reproduced (same error, same iteration) |
 
 ## Journal
@@ -102,3 +106,10 @@ the main session reproduced it; the others are as reported by the harness agent.
   Perfetto's trace processor reads the Rust trace without errors. Still open: the Rust trace came
   from a small generator, so a trace of a real simulation has to be compared with the C++ once the
   simulation is ported (task 8).
+- Models merged (opus, 28 min). Per the agent: the C++ logged 9.2 million geometry queries with their
+  answers, the Rust asked the same ones in the same order and gave 465,988 identical results
+  (steps, constraint checks, errors). Not covered there: several floors, neighbours seen through a
+  state mapper. Checked by the main session: one model line by line, the shared changes, all tests
+  after the merge. The committed fixture needs the geometry and stays ignored until then.
+- Speed of the models without geometry, 400 agents, per the agent: Rust is 2 to 18 % slower than
+  the C++. To be looked at in task 10.
