@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use numpy::{Element, PyArray, PyArray2, PyArray3, PyArrayMethods, ndarray::Dimension};
+use numpy::{
+    Element, PyArray, PyArray2, PyArray3, ToPyArray,
+    ndarray::{ArrayView, IntoDimension},
+};
 use pyo3::{
     prelude::*,
     types::{PyDict, PyTuple},
@@ -104,28 +107,15 @@ impl PyFloorfieldOptions {
     }
 }
 
-/// A new array that owns `values`, which are in C order.
-pub fn array<'py, T: Element + Copy, D: Dimension>(
+/// A new array that owns a copy of `values`, which are in C order.
+pub fn array<'py, T: Element + Copy, S: IntoDimension>(
     py: Python<'py>,
-    shape: impl numpy::ndarray::IntoDimension<Dim = D>,
-    values: impl ExactSizeIterator<Item = T>,
-) -> PyResult<Bound<'py, PyArray<T, D>>> {
-    let array = PyArray::<T, D>::zeros(py, shape, false);
-    {
-        let mut array = array.readwrite();
-        let array = array.as_slice_mut()?;
-        if array.len() != values.len() {
-            return Err(internal_error(format!(
-                "A grid of {} cells holds {} values",
-                array.len(),
-                values.len()
-            )));
-        }
-        for (element, value) in array.iter_mut().zip(values) {
-            *element = value;
-        }
-    }
-    Ok(array)
+    shape: S,
+    values: &[T],
+) -> PyResult<Bound<'py, PyArray<T, S::Dim>>> {
+    let values = ArrayView::from_shape(shape, values)
+        .map_err(|e| internal_error(format!("The values do not fill the array: {e}")))?;
+    Ok(values.to_pyarray(py))
 }
 
 /// (height, width)
@@ -213,15 +203,15 @@ impl PyTravelTimeGrid {
     /// Travel times in seconds as an array of shape ``(height, width)``; row 0 is the lowest. Zero inside the target's area, ``inf`` where a cell is not walkable. Each access returns a new copy.
     #[getter]
     fn values<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        array(py, shape(&self.0.info), self.0.values.iter().copied())
+        array(py, shape(&self.0.info), &self.0.values)
     }
 
     /// Walking directions as unit vectors ``(x, y)`` in an array of shape ``(height, width, 2)``, laid out like :attr:`values`: the direction an agent at a cell's centre is sent along. Zero inside the target's area, ``nan`` where a cell is not walkable. Each access returns a new copy.
     #[getter]
     fn directions<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<f64>>> {
         let [height, width] = shape(&self.0.info);
-        let directions: Vec<f64> = self.0.directions.iter().flat_map(|d| [d.x, d.y]).collect();
-        array(py, [height, width, 2], directions.into_iter())
+        let directions: Vec<[f64; 2]> = self.0.directions.iter().map(|d| [d.x, d.y]).collect();
+        array(py, [height, width, 2], directions.as_flattened())
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
@@ -287,7 +277,7 @@ impl PySpeedGrid {
     /// Speeds in m/s as an array of shape ``(height, width)``; row 0 is the lowest. Positive where a cell is walkable, 0 elsewhere. Each access returns a new copy.
     #[getter]
     fn values<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        array(py, shape(&self.0.info), self.0.values.iter().copied())
+        array(py, shape(&self.0.info), &self.0.values)
     }
 
     /// ``(x, y)``: the coordinates of every cell's centre in metres, two arrays laid out like :attr:`values`.
@@ -305,8 +295,8 @@ impl PySpeedGrid {
             .map(|(row, column)| (center(info.origin.x, column), center(info.origin.y, row)))
             .unzip();
         Ok((
-            array(py, [height, width], xs.into_iter())?,
-            array(py, [height, width], ys.into_iter())?,
+            array(py, [height, width], &xs)?,
+            array(py, [height, width], &ys)?,
         ))
     }
 

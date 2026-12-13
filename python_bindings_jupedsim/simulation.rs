@@ -114,8 +114,8 @@ impl SpeedField<'_> {
 /// (agent id, target id or location, time, location)
 type ReachedTargetItem<'py> = (u64, Bound<'py, PyAny>, f64, PyLocation);
 
-/// Nothing here is ever borrowed mutably, as a model written in Python may call back at any time: the
-/// simulator decides what is allowed then.
+// Nothing here is ever borrowed mutably, as a model written in Python may call back at any time: the
+// simulator decides what is allowed then.
 #[pyclass(
     name = "_Simulation",
     module = "jupedsim.pyjupedsim",
@@ -380,16 +380,18 @@ impl PySimulation {
             Ok(agents.unzip())
         })?;
         let count = ids.len();
-        let region_ids = locations.iter().map(|location| location.region() as u64);
-        let region_ids = array(py, [count], region_ids)?;
-        let coordinates: Vec<f64> = locations
+        let coordinates: Vec<[f64; 3]> = locations
             .iter()
-            .flat_map(|location| [location.xy().x, location.xy().y, location.z()])
+            .map(|location| [location.xy().x, location.xy().y, location.z()])
+            .collect();
+        let region_ids: Vec<u64> = locations
+            .iter()
+            .map(|location| location.region() as u64)
             .collect();
         Ok((
-            array(py, [count], ids.into_iter())?,
-            array(py, [count, 3], coordinates.into_iter())?,
-            region_ids,
+            array(py, [count], &ids)?,
+            array(py, [count, 3], coordinates.as_flattened())?,
+            array(py, [count], &region_ids)?,
         ))
     }
 

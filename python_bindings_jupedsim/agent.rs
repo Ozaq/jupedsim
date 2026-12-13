@@ -17,11 +17,11 @@ use crate::{
     simulation::PySimulation,
 };
 
-/// An agent of a simulation. Not the one users see: that one is written in Python and looks this one
-/// up in every access.
-///
-/// It holds no more than the id and finds the agent every time, so it may be kept for as long as one
-/// likes, also when the agent has left.
+// An agent of a simulation. Not the one users see: that one is written in Python and looks this one
+// up in every access.
+//
+// It holds no more than the id and finds the agent every time, so it may be kept for as long as one
+// likes, also when the agent has left.
 #[pyclass(
     name = "_Agent",
     module = "jupedsim.pyjupedsim",

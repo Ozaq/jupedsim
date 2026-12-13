@@ -23,5 +23,6 @@ workspace = true
 [dependencies]
 atomic_refcell = "0.1"
 numpy = "0.30"
-pyo3 = "0.30.1"
+# One wheel for all versions of Python, from the oldest supported one (requires-python) on.
+pyo3 = { version = "0.30.1", features = ["abi3-py312"] }
 simulator = { path = "../libsimulator" }

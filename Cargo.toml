@@ -23,7 +23,8 @@ neg_cmp_op_on_partial_ord = "allow"
 
 [profile.release]
 lto = "fat"
-codegen-units = 4
+# With more, the floor field of a simulation takes a fifth longer to build.
+codegen-units = 1
 # Panics must unwind: the Python bindings turn them into exceptions.
 panic = "unwind"
 

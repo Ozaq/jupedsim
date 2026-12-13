@@ -171,7 +171,7 @@ fn seed_agent_state(model: &Bound<'_, PyAny>, state: &PythonState) -> PyResult<P
     Ok(PythonState(seeded.unbind()))
 }
 
-/// The state of an agent of a model written in Python, where the simulator expects one.
+// The state of an agent of a model written in Python, where the simulator expects one.
 #[pyclass(
     name = "_CustomModelState",
     module = "jupedsim.pyjupedsim",
