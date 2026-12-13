@@ -1,0 +1,27 @@
+[package]
+name = "simulator"
+version = "2.0.0"
+description = "The JuPedSim simulator core"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+# Only the modules listed in tests/unit/main.rs; test/ holds the C++ tests.
+autotests = false
+
+[[test]]
+name = "unit"
+path = "tests/unit/main.rs"
+
+[[test]]
+name = "reference_vectors"
+path = "tests/reference_vectors.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+cgal-glue = { path = "../libcgal" }
+floorfield = { path = "../libfloorfield" }
+robust = "1.2"
+thiserror = "2.0"

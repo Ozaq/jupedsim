@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const TOPICS: &[&str] = &["polygon", "surface"];
+const TOPICS: &[&str] = &["polygon", "predicates", "surface"];
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo"));

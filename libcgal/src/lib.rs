@@ -9,6 +9,7 @@
 //! except for opaque handles such as [`Surface`].
 
 pub mod polygon;
+pub mod predicates;
 pub mod surface;
 
 pub use surface::{Surface, SurfaceBuilder};

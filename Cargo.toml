@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 [workspace]
 resolver = "3"
-members = ["libcgal", "libfloorfield"]
+members = ["libcgal", "libfloorfield", "libsimulator"]
 
 [workspace.package]
 edition = "2024"
@@ -16,8 +16,10 @@ unused_must_use = "deny"
 # Ported formulas keep the shape and the operation order of the C++.
 suboptimal_flops = "allow"
 too_many_arguments = "allow"
-many_single_char_names = "allow"
 undocumented_unsafe_blocks = "warn"
+# Constants are written as in the C++, and a negated comparison treats NaN like the C++.
+excessive_precision = "allow"
+neg_cmp_op_on_partial_ord = "allow"
 
 [profile.release]
 lto = "thin"
