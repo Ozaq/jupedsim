@@ -8,10 +8,13 @@
 //! Rules for what is in here:
 //!
 //! - Python code can run whenever a Python object is called, converted or dropped, and it may get
-//!   back to the object whose method is running. So all classes are frozen, nothing is borrowed or
-//!   locked while Python code runs unless a second access is refused with an exception, and nothing
-//!   ever blocks.
-//! - Every call into the simulator that can fail goes through [`errors::call`].
+//!   back to the object whose method is running. So all classes are frozen, and nothing is borrowed or
+//!   locked while Python code runs unless a second access is refused with an exception.
+//! - Long calls release the interpreter lock (GIL). Threads that use the same simulation then take
+//!   [`turns`], which is the only thing here that ever waits, and only without the GIL.
+//! - Every call into the simulator that can fail goes through [`errors::call`], or through
+//!   [`shared_simulation::SharedSimulation`] if it is one of a simulation.
+//! - Code of users that the simulator calls runs in [`turns::run_python`].
 //! - There is no `unsafe`.
 #![forbid(unsafe_code)]
 #![warn(clippy::unwrap_used)]
@@ -40,20 +43,23 @@ mod operational_model_state;
 mod python_model;
 mod region;
 mod routing;
+mod shared_simulation;
 mod simulation;
 mod social_force_model;
 mod trace;
 mod transition;
+mod turns;
 mod warp_driver_model;
 
 use pyo3::{prelude::*, types::PyDict};
 
-// Runs with the GIL in free-threaded interpreters, too: the simulator is safe to be shared by
-// threads, but it answers with exceptions, not by waiting, if two of them use a simulation at once.
+// Runs with the GIL in free-threaded interpreters, too. Simulations would be safe without it, as
+// threads take turns. But the other classes answer with exceptions if two threads use them at once.
 #[pymodule(gil_used = true)]
 fn pyjupedsim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     errors::register(m)?;
     logging::register(m)?;
+    turns::register(m)?;
     build_info::register(m)?;
     trace::register(m)?;
     python_model::register(m)?;

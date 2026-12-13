@@ -6,13 +6,14 @@ use simulator::logger::{self, Level};
 use crate::{
     conversion::{Arg, Callable},
     errors::from_exception,
+    turns::run_python,
 };
 
 /// Without a callable, the messages are dropped.
 fn set_callback(level: Level, callback: Option<Arg<Callable>>) {
     match callback {
         Some(Arg(Callable(callback))) => logger::set_callback(level, move |message| {
-            Python::attach(|py| callback.call1(py, (message,)))
+            run_python(|py| callback.call1(py, (message,)))
                 .map(drop)
                 .map_err(from_exception)
         }),

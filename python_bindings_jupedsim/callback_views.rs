@@ -16,20 +16,21 @@ use simulator::{
     agent_view::{AgentStep, NeighborStateMapper},
     generic_agent::GenericAgent,
     operational_models::OperationalModelState,
-    simulation::Simulation,
 };
 
 use crate::{
     conversion::Load,
-    errors::{call, from_exception, simulation_error},
+    errors::{from_exception, simulation_error},
     operational_model_state::{custom_state, state_to_python},
+    shared_simulation::SharedSimulation,
+    turns::run_python,
 };
 
 /// One call of a method of a model written in Python. The views it is passed, and every view derived
 /// from them, share it. It ends when the method returns, and every later access raises.
 pub struct Callback {
     running: AtomicBool,
-    simulation: Weak<Simulation>,
+    simulation: Weak<SharedSimulation>,
     /// The agent the model is called for, as it is at the beginning of the step.
     agent: GenericAgent,
     /// Duration of the step in seconds; NaN if the model is not called for one.
@@ -37,7 +38,7 @@ pub struct Callback {
 }
 
 impl Callback {
-    pub fn new(simulation: Weak<Simulation>, agent: GenericAgent, dt: f64) -> Arc<Self> {
+    pub fn new(simulation: Weak<SharedSimulation>, agent: GenericAgent, dt: f64) -> Arc<Self> {
         Arc::new(Self {
             running: AtomicBool::new(true),
             simulation,
@@ -91,7 +92,7 @@ impl Callback {
             .simulation
             .upgrade()
             .ok_or_else(|| expired("AgentView"))?;
-        call(|| {
+        simulation.call(|simulation| {
             let environment = simulation.environment()?;
             let step = AgentStep::new(environment.query(), &self.agent, self.dt);
             match mapper {
@@ -130,6 +131,6 @@ impl NeighborStateMapper for PythonNeighborStateMapper {
         &self,
         state: &OperationalModelState,
     ) -> simulator::Result<OperationalModelState> {
-        Python::attach(|py| self.map(py, state)).map_err(from_exception)
+        run_python(|py| self.map(py, state)).map_err(from_exception)
     }
 }

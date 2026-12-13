@@ -558,6 +558,12 @@ class Simulation:
     def iterate(self, count: int = 1) -> None:
         """Advance the simulation by the given number of iterations.
 
+        Other Python threads run meanwhile, so that several simulations can run in
+        threads of one process. If one of them uses this simulation, it waits for the end
+        of the current iteration.
+
+        Ctrl+C takes effect after the current iteration.
+
         Args:
             count: Number of iterations to advance
         """

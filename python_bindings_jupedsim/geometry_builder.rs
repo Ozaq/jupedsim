@@ -21,6 +21,7 @@ use crate::{
     geometry::PyGeometry,
     late::Late,
     region::{PyRegion, RegionScope},
+    turns::Turns,
 };
 
 /// Assembles the walkable area of a simulation from regions.
@@ -45,7 +46,10 @@ use crate::{
     subclass,
     weakref
 )]
-pub struct PyGeometryBuilder(Late<ScopedGeometryBuilder>);
+pub struct PyGeometryBuilder {
+    builder: Late<ScopedGeometryBuilder>,
+    turns: Arc<Turns>,
+}
 
 /// A `GeometryBuilder` with the scope its regions share.
 #[derive(Default)]
@@ -79,11 +83,14 @@ impl PyGeometryBuilder {
     #[new]
     #[pyo3(signature = (*_args, **_kwargs), text_signature = "()")]
     fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> Self {
-        Self(Late::empty("GeometryBuilder"))
+        Self {
+            builder: Late::empty("GeometryBuilder"),
+            turns: Arc::default(),
+        }
     }
 
     fn __init__(&self) -> PyResult<()> {
-        self.0.set(ScopedGeometryBuilder::default())
+        self.builder.set(ScopedGeometryBuilder::default())
     }
 
     /// Add a flat region.
@@ -141,9 +148,11 @@ impl PyGeometryBuilder {
                 ));
             }
         };
-        self.0.write(|b| {
-            let id = call(|| b.builder.add_region(&polygon, height.0, &name))?;
-            Ok(b.region(id, name))
+        self.turns.attached(|| {
+            self.builder.write(|b| {
+                let id = call(|| b.builder.add_region(&polygon, height.0, &name))?;
+                Ok(b.region(id, name))
+            })
         })
     }
 
@@ -184,13 +193,15 @@ impl PyGeometryBuilder {
         to_edge: Arg<LineSegment>,
         #[pyo3(from_py_with = argument)] name: String,
     ) -> PyResult<PyRegion> {
-        self.0.write(|b| {
-            let (from, to) = (b.own(from_region)?, b.own(to_region)?);
-            let id = call(|| {
-                b.builder
-                    .connect_regions(from, from_edge.0, to, to_edge.0, &name)
-            })?;
-            Ok(b.region(id, name))
+        self.turns.attached(|| {
+            self.builder.write(|b| {
+                let (from, to) = (b.own(from_region)?, b.own(to_region)?);
+                let id = call(|| {
+                    b.builder
+                        .connect_regions(from, from_edge.0, to, to_edge.0, &name)
+                })?;
+                Ok(b.region(id, name))
+            })
         })
     }
 
@@ -208,12 +219,14 @@ impl PyGeometryBuilder {
     ///         connected walkable surface without parts passing through each other.
     ///         Regions cannot be removed; where fixing the error needs that, add the
     ///         geometry to a new builder.
-    fn build(&self) -> PyResult<PyGeometry> {
-        self.0.write(|b| {
-            let geometry = call(|| b.builder.build())?;
-            // A builder builds only once.
-            let _ = b.scope.geometry.set(geometry.clone());
-            Ok(PyGeometry(geometry))
+    fn build(&self, py: Python<'_>) -> PyResult<PyGeometry> {
+        self.turns.detached(py, || {
+            self.builder.write(|b| {
+                let geometry = call(|| b.builder.build())?;
+                // A builder builds only once.
+                let _ = b.scope.geometry.set(geometry.clone());
+                Ok(PyGeometry(geometry))
+            })
         })
     }
 }

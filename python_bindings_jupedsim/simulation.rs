@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2};
 use pyo3::{
@@ -11,7 +18,7 @@ use pyo3::{
 use simulator::{
     geometry::{Location, RegionId},
     id_and_name::id_and_name,
-    operational_models::OperationalModelState,
+    operational_models::{OperationalModelState, OperationalModelType},
     polygon::{PolyWithHoles, Polygon, Ring},
     records::ReachedTarget,
     route::RouteTransitionDescription,
@@ -24,10 +31,11 @@ use crate::{
     agent::PyAgent,
     class::add_class,
     conversion::{Arg, Load, argument},
-    errors::{call, invalid_value},
+    errors::{call, call_detached, invalid_value},
     geometry::PyGeometry,
     python_model::{PyOperationalModel, SimulationLink},
     routing::{PyFloorfieldOptions, PyLocation, PySpeedGrid, PyTravelTimeGrid, array},
+    shared_simulation::SharedSimulation,
     transition,
 };
 
@@ -95,13 +103,13 @@ impl SpeedField<'_> {
     /// The values row by row. Fails unless the shape is (height, width) of the grid of the region:
     /// the floor field only checks the number of values, and a transposed array has the same number
     /// and would be taken row for column.
-    fn flat(&self, simulation: &Simulation, region_id: RegionId) -> PyResult<Vec<f64>> {
-        let grid = call(|| simulation.grid_info(region_id))?;
+    fn flat(&self, simulation: &SharedSimulation, region_id: RegionId) -> PyResult<Vec<f64>> {
+        let grid = simulation.call(|simulation| simulation.grid_info(region_id))?;
         let shape = [grid.height as usize, grid.width as usize];
         match self.0.extract::<PyReadonlyArray2<'_, f64>>() {
             Ok(values) if values.as_array().shape() == shape => Ok(values.as_slice()?.to_vec()),
             _ => {
-                let geometry = call(|| simulation.geo().cloned())?;
+                let geometry = simulation.call(|simulation| simulation.geo().cloned())?;
                 let region = id_and_name(region_id, geometry.region_name(region_id));
                 let [height, width] = shape;
                 Err(invalid_value(format!(
@@ -125,18 +133,30 @@ type ReachedTargetItem<'py> = (u64, Bound<'py, PyAny>, f64, PyLocation);
     weakref
 )]
 pub struct PySimulation {
-    simulation: Arc<Simulation>,
+    simulation: Arc<SharedSimulation>,
     geometry: Py<PyGeometry>,
+    /// Whether the model is written in Python.
+    has_python_model: bool,
+    /// How long the next iteration will probably take, in nanoseconds; `u64::MAX` if unknown.
+    expected_time: AtomicU64,
 }
 
+/// Iterations that are likely to be shorter keep the GIL.
+const WORTH_RELEASING_THE_GIL: Duration = Duration::from_micros(100);
+
 impl PySimulation {
-    pub fn core(&self) -> &Simulation {
+    pub fn shared(&self) -> &SharedSimulation {
         &self.simulation
     }
 
     /// `location` has to be one of this simulation.
     pub fn location(&self, location: Location) -> PyLocation {
         PyLocation::new(location, &self.geometry.get().0)
+    }
+
+    /// The next iteration solves floor fields again.
+    fn speed_field_changed(&self) {
+        self.expected_time.store(u64::MAX, Ordering::Relaxed);
     }
 
     fn add_stage(&self, kind: StageKind, areas: Areas, name: String) -> PyResult<u64> {
@@ -148,7 +168,10 @@ impl PySimulation {
         });
         let areas = areas.collect::<PyResult<_>>()?;
         let description = StageDescription { kind, areas };
-        Ok(call(|| self.simulation.add_stage(&description, name))?.get())
+        Ok(self
+            .simulation
+            .call(|simulation| simulation.add_stage(&description, name))?
+            .get())
     }
 }
 
@@ -163,6 +186,7 @@ impl PySimulation {
         geometry: Option<Bound<'_, PyGeometry>>,
         dt: Arg<f64>,
         floorfield_options: &PyFloorfieldOptions,
+        py: Python<'_>,
     ) -> PyResult<Self> {
         let model = model.ok_or_else(|| PyValueError::new_err("model must not be None"))?;
         let link = SimulationLink::default();
@@ -171,11 +195,16 @@ impl PySimulation {
             geometry.ok_or_else(|| PyValueError::new_err("geometry must not be None"))?;
         let options = floorfield_options.options()?;
         let on = geometry.get().0.clone();
-        let simulation = Arc::new(call(|| Simulation::new(model, on, dt.0, options))?);
+        let has_python_model = model.model_type() == OperationalModelType::CustomModel;
+        let simulation = SharedSimulation::new(call_detached(py, || {
+            Simulation::new(model, on, dt.0, options)
+        })?);
         link.set(&simulation);
         Ok(Self {
             simulation,
             geometry: geometry.unbind(),
+            has_python_model,
+            expected_time: AtomicU64::new(u64::MAX),
         })
     }
 
@@ -188,7 +217,8 @@ impl PySimulation {
     }
 
     fn target_name(&self, target_id: Arg<u64>) -> PyResult<String> {
-        call(|| Ok(self.simulation.stage(target_id.0.into())?.name.clone()))
+        self.simulation
+            .call(|simulation| Ok(simulation.stage(target_id.0.into())?.name.clone()))
     }
 
     fn add_route(
@@ -204,16 +234,20 @@ impl PySimulation {
             })
         });
         let transitions: Vec<_> = transitions.collect::<PyResult<_>>()?;
-        Ok(call(|| self.simulation.add_route(&transitions, name.0))?.get())
+        Ok(self
+            .simulation
+            .call(|simulation| simulation.add_route(&transitions, name.0))?
+            .get())
     }
 
     fn route_ids(&self) -> PyResult<Vec<u64>> {
-        let ids = call(|| self.simulation.route_ids())?;
+        let ids = self.simulation.call(|simulation| simulation.route_ids())?;
         Ok(ids.into_iter().map(|id| id.get()).collect())
     }
 
     fn route_name(&self, route_id: Arg<u64>) -> PyResult<String> {
-        call(|| Ok(self.simulation.route(route_id.0.into())?.name.clone()))
+        self.simulation
+            .call(|simulation| Ok(simulation.route(route_id.0.into())?.name.clone()))
     }
 
     #[pyo3(signature = (*, location, route_id, first_target_id, state, name))]
@@ -226,8 +260,8 @@ impl PySimulation {
         name: Arg<String>,
     ) -> PyResult<u64> {
         let first_target = first_target_id.map(|id| id.0.into());
-        let id = call(|| {
-            self.simulation.add_agent(
+        let id = self.simulation.call(|simulation| {
+            simulation.add_agent(
                 &location.location,
                 route_id.0.into(),
                 first_target,
@@ -246,23 +280,22 @@ impl PySimulation {
         state: Arg<OperationalModelState>,
         name: Arg<String>,
     ) -> PyResult<u64> {
-        let id = call(|| {
-            self.simulation.add_steered_agent(
-                &location.location,
-                &steer_to.location,
-                state.0,
-                name.0,
-            )
+        let id = self.simulation.call(|simulation| {
+            simulation.add_steered_agent(&location.location, &steer_to.location, state.0, name.0)
         })?;
         Ok(id.get())
     }
 
     fn agent_named(&self, name: Arg<String>) -> PyResult<Option<u64>> {
-        Ok(call(|| self.simulation.agent_named(&name.0))?.map(|id| id.get()))
+        Ok(self
+            .simulation
+            .call(|simulation| simulation.agent_named(&name.0))?
+            .map(|id| id.get()))
     }
 
     fn has_agent(&self, agent_id: Arg<u64>) -> PyResult<bool> {
-        call(|| self.simulation.has_agent(agent_id.0.into()))
+        self.simulation
+            .call(|simulation| simulation.has_agent(agent_id.0.into()))
     }
 
     fn reroute(
@@ -272,29 +305,27 @@ impl PySimulation {
         first_target_id: Option<Arg<u64>>,
     ) -> PyResult<()> {
         let first_target = first_target_id.map(|id| id.0.into());
-        call(|| {
-            self.simulation
-                .reroute(agent_id.0.into(), route_id.0.into(), first_target)
+        self.simulation.call(|simulation| {
+            simulation.reroute(agent_id.0.into(), route_id.0.into(), first_target)
         })
     }
 
     fn reroute_within_route(&self, agent_id: Arg<u64>, first_target_id: Arg<u64>) -> PyResult<()> {
-        call(|| {
-            self.simulation
-                .reroute_to_stage(agent_id.0.into(), first_target_id.0.into())
+        self.simulation.call(|simulation| {
+            simulation.reroute_to_stage(agent_id.0.into(), first_target_id.0.into())
         })
     }
 
     fn steer(&self, agent_id: Arg<u64>, steer_to: &PyLocation) -> PyResult<()> {
-        call(|| {
-            self.simulation
-                .reroute_to_location(agent_id.0.into(), &steer_to.location)
+        self.simulation.call(|simulation| {
+            simulation.reroute_to_location(agent_id.0.into(), &steer_to.location)
         })
     }
 
     #[pyo3(signature = (agent_id, /))]
     fn mark_agent_for_removal(&self, agent_id: Arg<u64>) -> PyResult<()> {
-        call(|| self.simulation.mark_agent_for_removal(agent_id.0.into()))
+        self.simulation
+            .call(|simulation| simulation.mark_agent_for_removal(agent_id.0.into()))
     }
 
     /// (agent id, target id or location, time, location) per reached target, from index `since` on.
@@ -304,7 +335,9 @@ impl PySimulation {
         py: Python<'py>,
         #[pyo3(from_py_with = argument)] since: usize,
     ) -> PyResult<Vec<ReachedTargetItem<'py>>> {
-        let records = call(|| self.simulation.reached_targets())?;
+        let records = self
+            .simulation
+            .call(|simulation| simulation.reached_targets())?;
         let records = records.into_iter().skip(since).map(|record| {
             let target = match record.target {
                 ReachedTarget::Stage(id) => id.get().into_pyobject(py)?.into_any(),
@@ -320,7 +353,9 @@ impl PySimulation {
 
     /// (agent id, exit id or None, time) per removal.
     fn removed_agents(&self) -> PyResult<Vec<(u64, Option<u64>, f64)>> {
-        let records = call(|| self.simulation.removed_agents())?;
+        let records = self
+            .simulation
+            .call(|simulation| simulation.removed_agents())?;
         let records = records.into_iter().map(|record| {
             let exit = record.exit.map(|id| id.get());
             (record.agent_id.get(), exit, record.time)
@@ -329,40 +364,60 @@ impl PySimulation {
     }
 
     fn check_can_enter(&self, operation: Arg<String>) -> PyResult<()> {
-        call(|| self.simulation.check_can_enter(&operation.0))
+        self.simulation
+            .call(|simulation| simulation.check_can_enter(&operation.0))
     }
 
     fn check_not_running(&self, operation: Arg<String>) -> PyResult<()> {
-        call(|| self.simulation.check_not_running(&operation.0))
+        self.simulation
+            .call(|simulation| simulation.check_not_running(&operation.0))
     }
 
-    fn iterate(&self) -> PyResult<()> {
-        call(|| self.simulation.iterate())
+    fn iterate(&self, py: Python<'_>) -> PyResult<()> {
+        // Getting the GIL back takes up to 5 ms (`sys.getswitchinterval()`) if a thread is busy with
+        // Python code. So short iterations keep it, which does not delay other threads either, as the
+        // interpreter lets them in between two iterations. It does so while a model written in Python
+        // runs, too, which needs the GIL for every agent.
+        let expected = self.expected_time.load(Ordering::Relaxed);
+        let iterate = |simulation: &Simulation| {
+            let started = Instant::now();
+            let result = simulation.iterate();
+            let taken = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            // At most twice as long as expected so far: a single long iteration is an accident.
+            self.expected_time
+                .store(taken.min(expected.saturating_mul(2)), Ordering::Relaxed);
+            result
+        };
+        if self.has_python_model || Duration::from_nanos(expected) < WORTH_RELEASING_THE_GIL {
+            self.simulation.call(iterate)
+        } else {
+            self.simulation.call_detached(py, iterate)
+        }
     }
 
     fn close(&self) -> PyResult<()> {
-        call(|| self.simulation.close())
+        self.simulation.call(|simulation| simulation.close())
     }
 
     fn agent_count(&self) -> PyResult<usize> {
-        call(|| self.simulation.agent_count())
+        self.simulation.call(|simulation| simulation.agent_count())
     }
 
     fn elapsed_time(&self) -> PyResult<f64> {
-        call(|| self.simulation.elapsed_time())
+        self.simulation.call(|simulation| simulation.elapsed_time())
     }
 
     fn delta_time(&self) -> PyResult<f64> {
-        call(|| self.simulation.dt())
+        self.simulation.call(|simulation| simulation.dt())
     }
 
     fn iteration_count(&self) -> PyResult<u64> {
-        call(|| self.simulation.iteration())
+        self.simulation.call(|simulation| simulation.iteration())
     }
 
     fn agent_ids(&self) -> PyResult<Vec<u64>> {
-        call(|| {
-            let agents = self.simulation.agents()?;
+        self.simulation.call(|simulation| {
+            let agents = simulation.agents()?;
             Ok(agents.iter().map(|agent| agent.id.get()).collect())
         })
     }
@@ -377,8 +432,8 @@ impl PySimulation {
         Bound<'py, PyArray2<f64>>,
         Bound<'py, PyArray1<u64>>,
     )> {
-        let (ids, locations): (Vec<u64>, Vec<Location>) = call(|| {
-            let agents = self.simulation.agents()?;
+        let (ids, locations): (Vec<u64>, Vec<Location>) = self.simulation.call(|simulation| {
+            let agents = simulation.agents()?;
             let agents = agents.iter().map(|agent| (agent.id.get(), agent.location));
             Ok(agents.unzip())
         })?;
@@ -403,13 +458,15 @@ impl PySimulation {
     }
 
     fn target_ids(&self) -> PyResult<Vec<u64>> {
-        let ids = call(|| self.simulation.stage_ids())?;
+        let ids = self.simulation.call(|simulation| simulation.stage_ids())?;
         Ok(ids.into_iter().map(|id| id.get()).collect())
     }
 
     /// By region id.
     fn default_speed_fields(&self) -> PyResult<BTreeMap<usize, PySpeedGrid>> {
-        let fields = call(|| self.simulation.default_speed_fields())?;
+        let fields = self
+            .simulation
+            .call(|simulation| simulation.default_speed_fields())?;
         let fields = fields.into_iter();
         Ok(fields.map(|(id, grid)| (id.0, PySpeedGrid(grid))).collect())
     }
@@ -419,7 +476,9 @@ impl PySimulation {
         &self,
         target_id: Arg<u64>,
     ) -> PyResult<BTreeMap<usize, Option<PySpeedGrid>>> {
-        let fields = call(|| self.simulation.custom_speed_fields(target_id.0.into()))?;
+        let fields = self
+            .simulation
+            .call(|simulation| simulation.custom_speed_fields(target_id.0.into()))?;
         let fields = fields.into_iter();
         Ok(fields
             .map(|(id, grid)| (id.0, grid.map(PySpeedGrid)))
@@ -427,9 +486,8 @@ impl PySimulation {
     }
 
     fn has_custom_speed_field(&self, target_id: Arg<u64>, region_id: Arg<usize>) -> PyResult<bool> {
-        call(|| {
-            self.simulation
-                .has_custom_speed_field(target_id.0.into(), RegionId(region_id.0))
+        self.simulation.call(|simulation| {
+            simulation.has_custom_speed_field(target_id.0.into(), RegionId(region_id.0))
         })
     }
 
@@ -438,9 +496,11 @@ impl PySimulation {
         region_id: Arg<usize>,
         values: SpeedField<'_>,
     ) -> PyResult<()> {
+        self.speed_field_changed();
         let region_id = RegionId(region_id.0);
         let values = values.flat(&self.simulation, region_id)?;
-        call(|| self.simulation.set_default_speed_field(region_id, &values))
+        self.simulation
+            .call(|simulation| simulation.set_default_speed_field(region_id, &values))
     }
 
     fn set_custom_speed_field(
@@ -449,24 +509,30 @@ impl PySimulation {
         region_id: Arg<usize>,
         values: SpeedField<'_>,
     ) -> PyResult<()> {
+        self.speed_field_changed();
         let region_id = RegionId(region_id.0);
         let values = values.flat(&self.simulation, region_id)?;
-        call(|| {
-            self.simulation
-                .set_custom_speed_field(target_id.0.into(), region_id, &values)
+        self.simulation.call(|simulation| {
+            simulation.set_custom_speed_field(target_id.0.into(), region_id, &values)
         })
     }
 
     fn clear_custom_speed_field(&self, target_id: Arg<u64>, region_id: Arg<usize>) -> PyResult<()> {
-        call(|| {
-            self.simulation
-                .clear_custom_speed_field(target_id.0.into(), RegionId(region_id.0))
+        self.speed_field_changed();
+        self.simulation.call(|simulation| {
+            simulation.clear_custom_speed_field(target_id.0.into(), RegionId(region_id.0))
         })
     }
 
     /// By region id.
-    fn travel_times(&self, target_id: Arg<u64>) -> PyResult<BTreeMap<usize, PyTravelTimeGrid>> {
-        let grids = call(|| self.simulation.travel_times(target_id.0.into()))?;
+    fn travel_times(
+        &self,
+        py: Python<'_>,
+        target_id: Arg<u64>,
+    ) -> PyResult<BTreeMap<usize, PyTravelTimeGrid>> {
+        let grids = self
+            .simulation
+            .call_detached(py, |simulation| simulation.travel_times(target_id.0.into()))?;
         let grids = grids.into_iter();
         Ok(grids
             .map(|(id, grid)| (id.0, PyTravelTimeGrid(grid)))
@@ -474,63 +540,62 @@ impl PySimulation {
     }
 
     fn travel_time(&self, target_id: Arg<u64>, location: &PyLocation) -> PyResult<f64> {
-        call(|| {
-            self.simulation
-                .travel_time(target_id.0.into(), &location.location)
-        })
+        self.simulation
+            .call(|simulation| simulation.travel_time(target_id.0.into(), &location.location))
     }
 
     fn agents_in_range(&self, location: &PyLocation, distance: Arg<f64>) -> PyResult<Vec<u64>> {
-        let ids = call(|| {
-            self.simulation
-                .agents_in_range(&location.location, distance.0)
-        })?;
+        let ids = self
+            .simulation
+            .call(|simulation| simulation.agents_in_range(&location.location, distance.0))?;
         Ok(ids.into_iter().map(|id| id.get()).collect())
     }
 
     fn agents_in_polygon(&self, polygon: Arg<Area>, region_id: Arg<usize>) -> PyResult<Vec<u64>> {
         let polygon = polygon.0.polygon()?;
-        let ids = call(|| {
-            self.simulation
-                .agents_in_polygon(&polygon, RegionId(region_id.0))
-        })?;
+        let ids = self
+            .simulation
+            .call(|simulation| simulation.agents_in_polygon(&polygon, RegionId(region_id.0)))?;
         Ok(ids.into_iter().map(|id| id.get()).collect())
     }
 
     #[pyo3(signature = (status, /))]
     fn set_tracing(&self, status: &Bound<'_, PyAny>) -> PyResult<()> {
         let status = status.is_truthy()?;
-        call(|| self.simulation.set_tracing(status))
+        self.simulation
+            .call(|simulation| simulation.set_tracing(status))
     }
 
     #[pyo3(signature = (level, /))]
     fn set_timer_log_level(&self, level: Arg<usize>) {
-        self.simulation.set_timer_log_level(log_level(level.0));
+        let simulation = self.simulation.at_any_time();
+        simulation.set_timer_log_level(log_level(level.0));
     }
 
     fn get_geometry(&self, py: Python<'_>) -> PyResult<Py<PyGeometry>> {
-        call(|| self.simulation.geo().map(drop))?;
+        self.simulation
+            .call(|simulation| simulation.geo().map(drop))?;
         Ok(self.geometry.clone_ref(py))
     }
 
     #[pyo3(signature = (name, probe_log_level, /))]
     fn push_timer(&self, name: Arg<String>, probe_log_level: Arg<usize>) {
-        self.simulation
-            .push_timer(&name.0, log_level(probe_log_level.0));
+        let simulation = self.simulation.at_any_time();
+        simulation.push_timer(&name.0, log_level(probe_log_level.0));
     }
 
     #[pyo3(signature = (name, /))]
     fn pop_timer(&self, name: Arg<String>) {
-        self.simulation.pop_timer(&name.0);
+        self.simulation.at_any_time().pop_timer(&name.0);
     }
 
     #[pyo3(signature = (name, /))]
     fn get_duration(&self, name: Arg<String>) -> u64 {
-        self.simulation.timer_duration(&name.0)
+        self.simulation.at_any_time().timer_duration(&name.0)
     }
 
     fn get_durations(&self) -> BTreeMap<String, u64> {
-        self.simulation.timer_durations()
+        self.simulation.at_any_time().timer_durations()
     }
 }
 

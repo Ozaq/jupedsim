@@ -121,20 +121,33 @@ pub fn from_exception(exception: PyErr) -> Error {
     Error::External(Box::new(exception))
 }
 
-/// Calls the simulator. Every call that can fail goes through here, so that neither its errors nor a
+/// Calls the simulator. Every call that can fail goes through here, or through
+/// [`SharedSimulation`](crate::shared_simulation::SharedSimulation), so that neither its errors nor a
 /// panic, which would be a bug, reach the user as anything but the documented exceptions.
 pub fn call<T>(simulator: impl FnOnce() -> simulator::Result<T>) -> PyResult<T> {
+    catch(simulator).map_err(to_exception)
+}
+
+/// Like [`call`], and lets other threads of Python run meanwhile.
+pub fn call_detached<T: Send>(
+    py: Python<'_>,
+    simulator: impl FnOnce() -> simulator::Result<T> + Send,
+) -> PyResult<T> {
+    py.detach(|| catch(simulator)).map_err(to_exception)
+}
+
+/// Turns a panic into an error.
+pub fn catch<T>(simulator: impl FnOnce() -> simulator::Result<T>) -> simulator::Result<T> {
     // Nothing is left half changed for others to see: what the simulator borrows or locks it
     // releases when it unwinds, and the documentation says not to go on after this exception.
-    let result = catch_unwind(AssertUnwindSafe(simulator)).unwrap_or_else(|panic| {
+    catch_unwind(AssertUnwindSafe(simulator)).unwrap_or_else(|panic| {
         let reason = panic
             .downcast_ref::<String>()
             .map(String::as_str)
             .or_else(|| panic.downcast_ref::<&str>().copied())
             .unwrap_or("unknown reason");
         Err(Error::Internal(format!("JuPedSim panicked: {reason}")))
-    });
-    result.map_err(to_exception)
+    })
 }
 
 pub fn simulation_error(message: impl Into<String>) -> PyErr {

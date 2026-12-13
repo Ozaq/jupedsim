@@ -9,7 +9,6 @@ use simulator::{
 use crate::{
     class::add_class,
     conversion::{point_xy, xy},
-    errors::call,
     operational_model_state::state_of_agent,
     routing::PyLocation,
     simulation::PySimulation,
@@ -35,7 +34,8 @@ pub struct PyAgent {
 impl PyAgent {
     /// Fails if there is no such agent.
     pub fn new(simulation: &Bound<'_, PySimulation>, id: AgentId) -> PyResult<Self> {
-        call(|| simulation.get().core().agent(id).map(drop))?;
+        let shared = simulation.get().shared();
+        shared.call(|simulation| simulation.agent(id).map(drop))?;
         Ok(Self {
             simulation: simulation.clone().unbind(),
             id,
@@ -43,7 +43,8 @@ impl PyAgent {
     }
 
     fn read<R>(&self, f: impl FnOnce(&GenericAgent) -> R) -> PyResult<R> {
-        call(|| Ok(f(&*self.simulation.get().core().agent_again(self.id)?)))
+        let shared = self.simulation.get().shared();
+        shared.call(|simulation| Ok(f(&*simulation.agent_again(self.id)?)))
     }
 }
 

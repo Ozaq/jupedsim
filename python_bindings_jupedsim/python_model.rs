@@ -13,7 +13,6 @@ use simulator::{
     operational_models::{
         CustomModelState, Model, OperationalModel, OperationalModelState, OperationalModelType,
     },
-    simulation::Simulation,
 };
 
 use crate::{
@@ -24,10 +23,19 @@ use crate::{
     errors::{call, from_exception, invalid_type, invalid_value},
     late::Late,
     operational_model_state::{own_state_to_python, python_state},
+    shared_simulation::SharedSimulation,
+    turns::{run_python, run_python_if_attached},
 };
 
 /// The state of an agent of a model written in Python: any object. Copies share it.
 pub struct PythonState(pub Py<PyAny>);
+
+impl Drop for PythonState {
+    /// Dropping the last reference may run code of the user, e.g. `__del__`.
+    fn drop(&mut self) {
+        run_python_if_attached(|py| drop(std::mem::replace(&mut self.0, py.None())));
+    }
+}
 
 impl Display for PythonState {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -38,15 +46,15 @@ impl Display for PythonState {
 /// How a model written in Python finds the simulation it runs in, which it needs to make views. The
 /// simulation owns the model, so the model is told only afterwards.
 #[derive(Clone, Default)]
-pub struct SimulationLink(Arc<OnceLock<Weak<Simulation>>>);
+pub struct SimulationLink(Arc<OnceLock<Weak<SharedSimulation>>>);
 
 impl SimulationLink {
     /// Once, right after `simulation` was created.
-    pub fn set(&self, simulation: &Arc<Simulation>) {
+    pub fn set(&self, simulation: &Arc<SharedSimulation>) {
         let _ = self.0.set(Arc::downgrade(simulation));
     }
 
-    fn get(&self) -> Weak<Simulation> {
+    fn get(&self) -> Weak<SharedSimulation> {
         self.0.get().cloned().unwrap_or_default()
     }
 }
@@ -68,7 +76,7 @@ impl Model for PythonModel {
     ) -> simulator::Result<Vector> {
         let current = current.get::<PythonState>()?;
         let callback = Callback::new(self.simulation.get(), step.agent().clone(), step.dt);
-        let (state, movement) = Python::attach(|py| {
+        let (state, movement) = run_python(|py| {
             compute_next_state(self.model.bind(py), current, PyAgentView::new(&callback))
         })
         .map_err(from_exception)?;
@@ -84,7 +92,7 @@ impl Model for PythonModel {
         let state = state.get::<PythonState>()?;
         let callback = Callback::new(self.simulation.get(), view.agent().clone(), f64::NAN);
         let _end = callback.end_on_exit();
-        Python::attach(|py| {
+        run_python(|py| {
             let view = Bound::new(py, PyAgentView::new(&callback))?;
             let name = intern!(py, "check_model_constraint");
             self.model.bind(py).call_method1(name, (&state.0, view))?;
@@ -94,11 +102,17 @@ impl Model for PythonModel {
     }
 
     fn seed_agent_state(&mut self, state: &mut CustomModelState) -> simulator::Result<()> {
-        let seeded = Python::attach(|py| {
+        let seeded = run_python(|py| {
             seed_agent_state(self.model.bind(py), state.get::<PythonState>()?)
                 .map_err(from_exception)
         })?;
         state.set(seeded)
+    }
+
+    /// Python runs one thread at a time anyway, and users expect their model to be called on the
+    /// thread of `iterate()`, for one agent after the other.
+    fn supports_parallel_step(&self) -> bool {
+        false
     }
 }
 

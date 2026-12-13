@@ -13,7 +13,7 @@ use crate::{
     collision_free_speed_model::PyCollisionFreeSpeedModelState,
     collision_free_speed_model_tordeux2016::PyCollisionFreeSpeedModelTordeux2016State,
     conversion::{Load, xy},
-    errors::{call, to_exception},
+    errors::to_exception,
     generalized_centrifugal_force_model::PyGeneralizedCentrifugalForceModelState,
     late::Late,
     motivation_collision_free_speed_model::PyMotivationCollisionFreeSpeedModelState,
@@ -58,24 +58,32 @@ impl<S: ModelState> StateCell<S> {
     pub fn read<R>(&self, f: impl FnOnce(&S) -> R) -> PyResult<R> {
         self.0.read(|place| match place {
             Place::Here(state) => Ok(f(state)),
-            Place::Agent(simulation, id) => call(|| {
-                let agent = simulation.get().core().agent_again(*id)?;
+            Place::Agent(simulation, id) => simulation.get().shared().call(|simulation| {
+                let agent = simulation.agent_again(*id)?;
                 Ok(f(S::of(&agent.state)?))
             }),
         })
     }
 
-    pub fn write(&self, f: impl FnOnce(&mut S)) -> PyResult<()> {
-        self.0.write(|place| match place {
-            Place::Here(state) => {
-                f(state);
-                Ok(())
-            }
-            Place::Agent(simulation, id) => call(|| {
-                let mut agent = simulation.get().core().agent_again_mut(*id)?;
+    pub fn write(&self, f: impl Fn(&mut S)) -> PyResult<()> {
+        // This object does not change if the state is that of an agent. Others may use it while this
+        // thread waits for its turn.
+        let is_agent = self.0.read(|place| match place {
+            Place::Here(_) => Ok(false),
+            Place::Agent(simulation, id) => simulation.get().shared().call(|simulation| {
+                let mut agent = simulation.agent_again_mut(*id)?;
                 f(S::of_mut(&mut agent.state)?);
-                Ok(())
+                Ok(true)
             }),
+        })?;
+        if is_agent {
+            return Ok(());
+        }
+        self.0.write(|place| {
+            if let Place::Here(state) = place {
+                f(state);
+            }
+            Ok(())
         })
     }
 }
@@ -222,11 +230,12 @@ macro_rules! built_in_states {
             id: AgentId,
         ) -> PyResult<Bound<'py, PyAny>> {
             let py = simulation.py();
-            call(|| {
-                let agent = simulation.get().core().agent_again(id)?;
+            let python_simulation = simulation;
+            simulation.get().shared().call(|simulation| {
+                let agent = simulation.agent_again(id)?;
                 Ok(match &agent.state {
                     $(OperationalModelState::$variant(_) => {
-                        let state = StateCell::of_agent($class::NAME, simulation, id);
+                        let state = StateCell::of_agent($class::NAME, python_simulation, id);
                         Bound::new(py, $class(state)).map(Bound::into_any)
                     })*
                     OperationalModelState::CustomModel(state) => {
