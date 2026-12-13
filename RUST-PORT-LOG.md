@@ -91,8 +91,9 @@ the main session reproduced it; the others are as reported by the harness agent.
 | C9 | GCFM (often) and social force (once) can compute a NaN movement, mostly with overlapping agents; the next step fails with "point (nan, nan) is outside the bounding box". Cause not traced | reproduced |
 | C10 | `cells_from_line_segment` computes 0/0 for a wall exactly on a grid line (multiple of 4 m) and passes the NaN to `std::sort`: undefined behaviour. With libc++, walls from about 520 m lose a cell and `no_geometry_between` sees through 4 m of them (confirmed from Python: obstacle x 40..44, y 20..560, seen through at y 288..291) | fixed, see V7 |
 | C11 | `no_geometry_between(a, b)` is not symmetric for about 2 % of random pairs | reproduced |
-| C12 | `mesh.add_face(mesh_vertex(..), mesh_vertex(..), mesh_vertex(..))` depends on the unspecified evaluation order of arguments, so vertex numbers depend on the compiler | follows clang |
+| C12 | `mesh.add_face(mesh_vertex(..), mesh_vertex(..), mesh_vertex(..))` depends on the unspecified evaluation order of arguments, so vertex numbers depend on the compiler | follows clang. Confirmed in CI: GCC on x86 and MSVC number some vertices differently, same triangles otherwise |
 | C13 | Adding a stage can hang forever or abort the process, if its area covers no cell centre of the floor field: `geo`'s `interior_point` does not return for some ordinary triangles and panics for some flat ones. Hang confirmed from Python: region (-4.96, -4.96)..(5, 5), `Exit` with (0, 0.44435185470512906), (0, 0), (0.14866421279209452, 0). Not in v1.4.3, which has no floor field | fixed, see V9 |
+| C14 | Infinite or NaN `force_distance` and NaN `radius` (social force, warp driver) are accepted and reach the wall queries as `0 * inf`. The result depends on compiler and processor: with `force_distance=inf` the C++ moves the agent differently on arm64 Linux (GCC 13) than on x86 Linux, Windows and macOS. Cause read from the code, not debugged | error for non-finite queries (V5), otherwise one result on all systems tested |
 | C6 | Social force, 1100 agents, dt 0.02: `move_on_surface(): path hit a wall` after 436 iterations | reproduced (same error, same iteration) |
 
 ## Journal
@@ -164,3 +165,23 @@ the main session reproduced it; the others are as reported by the harness agent.
   76 % faster, reading all attributes of a `TravelTimeGrid` 65 % slower (a copy that avoids
   `unsafe`).
 - Not tested at all: Linux, Windows, Python 3.12 and 3.13, free-threaded Python.
+- C++ removed (sonnet, 33 min, 172 tool calls, 132k tokens): 25,000 lines of C++ and CMake, five
+  submodules and Perfetto. Left: the glue (18 files, 2,414 lines) and the generators of test vectors
+  in `scripts/rust_port`, which compile against a build of the old version. Not ported, as nothing
+  uses them: `tools/remesh.cpp` and two micro-benchmarks of `LineSegment::dist_to`. CMake remains for
+  the website. Checked by the main session: list of deleted files, changes to the glue (includes and
+  a build hint only), 536 Rust tests, 1433 Python tests, golden scenarios.
+- No longer works, left as follow-up: `scripts/ci/gh_build_linux.sh` and with it the job "Run tests"
+  of `cibuildwheel.yml`, whose matrix also builds the same abi3 wheel three times per system.
+- The owner allowed CI on the fork. Branch `rust-port-ci`, workflow `rust-port.yml`, publishes
+  nothing. On each system it builds the C++ version too and compares the golden scenarios with
+  `scripts/rust_port/check_parity.py`, which fails on anything but the deviations listed here. Tried
+  with one flipped bit: found.
+- First result of CI: all trajectories identical on x86 Linux (GCC 15.2), arm64 Linux (GCC 13.3),
+  Windows (MSVC 19.52) and macOS. The C++ itself gives different bits on different systems, the Rust
+  follows it on each. New: C14, and C12 confirmed.
+- The test vectors in `libsimulator/tests/data` were recorded on an arm64 Mac and are only valid
+  there, because of the math library. Elsewhere these four tests are ignored; CI records on Linux.
+- The C++ aborted on Linux while recording random simulations: C13 again, as a panic in the destructor
+  of `geo`.
+- Python 3.12 and 3.13 on this Mac, same wheel: all 1433 regular tests pass.
