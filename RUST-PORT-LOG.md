@@ -56,8 +56,10 @@ D5. **Stubs checked in** rather than generated: pybind11-stubgen cannot type PyO
 | V2 | A vertical mesh face under a query is an error; in C++ undefined behaviour | no null dereference in Rust |
 | V3 | Overloads got names: `no_geometry_along`, `reroute_to_stage`, `add_steered_agent`, ... | Rust has no overloading (core only, Python unchanged) |
 | V4 | Own Perfetto trace writer: no 8 MB ring buffer that drops events, threads and process are named, thread ids are not those of the OS | replaces the Perfetto SDK; same categories, slices and temp file handling |
-| V5 | An infinite distance in wall queries is an error, not a segfault | see C2; being added in the geometry port |
+| V5 | Non-finite input to wall queries and `no_geometry_*` is `InvalidValue`. The C++ crashes (+inf wall distance), hangs (infinite ways) or answers arbitrarily (NaN ways) | crashes and hangs are not reproduced. A model that asks with NaN now gets an error where the C++ mostly returned a bool |
 | V6 | Warp driver stepping with negative `num_samples` (only without the constraint check) gives `InvalidValue`; C++ throws `std::length_error` | no equivalent exception |
+| V7 | Walls of 520 m or more exactly on a multiple of 4 m stay closed, see C10 | the C++ result is undefined behaviour and depends on the standard library |
+| V8 | `no_geometry_*` with huge finite ways (1e9) answers at once; the C++ practically hangs, see C5 | not worth reproducing |
 
 C++ tests not ported, because they test C++ mechanics only: the static asserts of `kernel.hpp` and
 `CgalAccessorsExposeStorage`, the move half of `UniqueId.CanBeMovedAndCopied`,
@@ -78,6 +80,9 @@ the main session reproduced it; the others are as reported by the harness agent.
 | C7 | `LineSegment::lot_point` is declared but not defined; `NeighborhoodSearch::remove_agent` is unused | dropped |
 | C8 | Social force and warp driver accept `radius = NaN`, as every comparison is false | reproduced |
 | C9 | GCFM (often) and social force (once) can compute a NaN movement, mostly with overlapping agents; the next step fails with "point (nan, nan) is outside the bounding box". Cause not traced | reproduced |
+| C10 | `cells_from_line_segment` computes 0/0 for a wall exactly on a grid line (multiple of 4 m) and passes the NaN to `std::sort`: undefined behaviour. With libc++, walls from about 520 m lose a cell and `no_geometry_between` sees through 4 m of them (confirmed from Python: obstacle x 40..44, y 20..560, seen through at y 288..291) | fixed, see V7 |
+| C11 | `no_geometry_between(a, b)` is not symmetric for about 2 % of random pairs | reproduced |
+| C12 | `mesh.add_face(mesh_vertex(..), mesh_vertex(..), mesh_vertex(..))` depends on the unspecified evaluation order of arguments, so vertex numbers depend on the compiler | follows clang |
 | C6 | Social force, 1100 agents, dt 0.02: `move_on_surface(): path hit a wall` after 436 iterations | reproduced (same error, same iteration) |
 
 ## Journal
@@ -113,3 +118,13 @@ the main session reproduced it; the others are as reported by the harness agent.
   after the merge. The committed fixture needs the geometry and stays ignored until then.
 - Speed of the models without geometry, 400 agents, per the agent: Rust is 2 to 18 % slower than
   the C++. To be looked at in task 10.
+- Geometry merged (opus, 56 min). The main session resolved one conflict in `libsimulator/Cargo.toml`
+  and removed the last `#[ignore]`s: 433 tests pass, none ignored, clippy clean.
+- Repeated independently with new recordings of the C++ build: 2,500 random geometries (seeds not used
+  by the agent) and 100 parts per model with 40 agents and 25 steps on real geometry. All identical
+  under the exclusions the generators mark (C10, non-finite input).
+- Decision D6: for C10 the wall stays closed. Reproducing the gap would mean porting the sort of one
+  standard library.
+- CGAL glue so far: 1263 lines of C++ incl. headers. `unsafe` in Rust: the cxx bridges and four
+  `Send`/`Sync` impls for the handles.
+- Geometry speed, per the agent: between 45 % faster (`no_geometry_*`) and 10 % slower (walls in range).
