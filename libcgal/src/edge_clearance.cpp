@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "cgal-glue/src/edge_clearance.hpp"
 
-#include "cgal-glue/src/edge_clearance.rs.h"
 #include "cgal-glue/src/kernels.hpp"
 #include "cgal-glue/src/rings.hpp"
 

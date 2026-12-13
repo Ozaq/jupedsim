@@ -9,9 +9,11 @@
 #include <CGAL/Cartesian_converter.h>
 #include <CGAL/Gps_segment_traits_2.h>
 #include <boost/iterator/function_output_iterator.hpp>
+#include <rust/cxx.h>
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
 
 namespace jupedsim::cgal_glue

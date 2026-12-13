@@ -9,6 +9,7 @@
 #include <CGAL/Arrangement_2.h>
 #include <CGAL/Triangular_expansion_visibility_2.h>
 #include <CGAL/intersections.h>
+#include <rust/cxx.h>
 
 #include <algorithm>
 #include <cmath>
