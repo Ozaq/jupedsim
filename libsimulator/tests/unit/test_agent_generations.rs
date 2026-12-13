@@ -3,7 +3,7 @@ use simulator::{
     Error, Result,
     agent_generations::AgentGenerations,
     generic_agent::{AgentId, GenericAgent},
-    geometry::Geometry,
+    geometry::{Geometry, RegionId},
     kernel::{Point, Vector},
     operational_models::CollisionFreeSpeedModelTordeux2016State,
 };
@@ -16,7 +16,9 @@ fn room() -> SingleRoom {
 
 fn add_agent(agents: &mut AgentGenerations, geometry: &Geometry, x: f64) -> AgentId {
     let agent = GenericAgent::new(
-        geometry.get_location(Point::new(x, 0.0), 0).unwrap(),
+        geometry
+            .get_location(Point::new(x, 0.0), RegionId(0))
+            .unwrap(),
         CollisionFreeSpeedModelTordeux2016State::default(),
     );
     let id = agent.id;

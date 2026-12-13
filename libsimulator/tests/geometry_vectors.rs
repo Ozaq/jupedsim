@@ -15,7 +15,7 @@ use std::{
 use simulator::{
     error::{Error, Result},
     geometry::{
-        FaceLocation, Geometry, GeometryBuilder, Location, Walk,
+        FaceLocation, Geometry, GeometryBuilder, Location, RegionId, Walk,
         boundary_index::{BoundaryIndex, NaiveBoundaryIndex},
         projected_boundary::{is_projection_strictly_simple, region_boundary},
         segment_grid::{SegmentGrid, cells_from_line_segment},
@@ -34,6 +34,10 @@ struct Inputs<'a>(SplitWhitespace<'a>);
 impl Inputs<'_> {
     fn integer(&mut self) -> usize {
         self.0.next().unwrap().parse().unwrap()
+    }
+
+    fn region(&mut self) -> RegionId {
+        RegionId(self.integer())
     }
 
     fn double(&mut self) -> f64 {
@@ -189,8 +193,8 @@ impl Case {
                 words.word(self.builder.add_region(&polygon, height, inputs.name())?);
             }
             "connect" => {
-                let (a, from) = (inputs.integer(), inputs.segment());
-                let (b, to) = (inputs.integer(), inputs.segment());
+                let (a, from) = (inputs.region(), inputs.segment());
+                let (b, to) = (inputs.region(), inputs.segment());
                 let name = inputs.name();
                 words.word(self.builder.connect_regions(a, from, b, to, name)?);
             }
@@ -281,13 +285,16 @@ impl Case {
                 }
             }
             "polygon" => {
-                let polygon = geometry.polygon(inputs.integer())?;
+                let polygon = geometry.polygon(inputs.region())?;
                 words.ring(&polygon.outer);
                 words.word(polygon.holes.len());
                 polygon.holes.iter().for_each(|hole| words.ring(hole));
             }
             "seams" => {
-                for (id, region) in geometry.region_graph_2d().unwrap().iter().enumerate() {
+                for (id, region) in geometry
+                    .region_ids()
+                    .zip(geometry.region_graph_2d().unwrap())
+                {
                     words.word("|");
                     words.word(geometry.region_name(id));
                     words.ring(&region.polygon.outer);
@@ -317,13 +324,13 @@ impl Case {
             "below" => words.hit(geometry.face_below(inputs.point3())?),
             "who" => {
                 self.who = None;
-                let who = geometry.get_location(inputs.point(), inputs.integer())?;
+                let who = geometry.get_location(inputs.point(), inputs.region())?;
                 words.location(&who);
                 self.who = Some(who);
             }
             "other" => {
                 self.other = None;
-                let other = geometry.get_location(inputs.point(), inputs.integer())?;
+                let other = geometry.get_location(inputs.point(), inputs.region())?;
                 words.location(&other);
                 self.other = Some(other);
             }
@@ -372,7 +379,7 @@ impl Case {
                 words.double(heading.y);
             }
             "clip" => {
-                let region = inputs.integer();
+                let region = inputs.region();
                 let area = Polygon::new(&inputs.ring())?;
                 for piece in geometry.clip_to_region(&area, region)? {
                     words.word(piece.region_id);

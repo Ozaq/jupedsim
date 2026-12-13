@@ -15,7 +15,7 @@ use simulator::{
     agent_view::{AgentStep, AgentView, NeighborStateMapper},
     floorfield_routing_engine::{FloorfieldOptions, GridInfo, SpeedGrid},
     generic_agent::{AgentId, GenericAgent},
-    geometry::{Geometry, GeometryBuilder, Location},
+    geometry::{Geometry, GeometryBuilder, Location, RegionId},
     kernel::{Point, Vector},
     line_segment::LineSegment,
     operational_models::{OperationalModel, OperationalModelState, OperationalModelType},
@@ -160,7 +160,7 @@ fn read_ring(fields: &mut Fields<'_>) -> Ring {
     (0..count).map(|_| read_point(fields)).collect()
 }
 
-fn read_seam(fields: &mut Fields<'_>) -> (usize, LineSegment) {
+fn read_seam(fields: &mut Fields<'_>) -> (RegionId, LineSegment) {
     let region = fields.read();
     (
         region,
@@ -178,7 +178,7 @@ fn read_region(fields: &mut Fields<'_>) -> (f64, PolyWithHoles) {
 
 /// A place that is looked up when it is used, as this may fail.
 #[derive(Clone, Copy)]
-struct Spot(Point, usize);
+struct Spot(Point, RegionId);
 
 impl Spot {
     fn read(fields: &mut Fields<'_>) -> Self {

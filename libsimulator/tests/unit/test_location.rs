@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use cgal_glue::Surface;
 use simulator::{
-    geometry::{Geometry, Location, NEAR_Z_TOLERANCE},
+    geometry::{Geometry, Location, NEAR_Z_TOLERANCE, RegionId},
     kernel::{Point, Vector},
     line_segment::LineSegment,
 };
@@ -109,7 +109,7 @@ fn location_on_flat_ground() {
 
     let loc = near_z(&geo, (5., 5.), 0.0, NEAR_Z_TOLERANCE).unwrap();
     assert_at(&loc, (5., 5.), 0.0);
-    assert_eq!(loc.region(), 0);
+    assert_eq!(loc.region(), RegionId(0));
 }
 
 #[test]
@@ -253,7 +253,7 @@ fn along_an_interior_edge_chain() {
     // collinear with each edge -- the "walk along an edge" degenerate case.
     let loc = moved(&geo, (0.5, 1.0), Vector::new(3., 0.));
     assert_at(&loc, (3.5, 1.0), 0.0);
-    assert_eq!(loc.region(), 0);
+    assert_eq!(loc.region(), RegionId(0));
 }
 
 #[test]
@@ -282,7 +282,7 @@ fn long_step_crosses_many_faces() {
     let direction = Point::new(49.5, 0.7) - Point::new(0.5, 0.3);
     let loc = moved(&geo, (0.5, 0.3), direction);
     assert_at(&loc, (49.5, 0.7), 0.0);
-    assert_eq!(loc.region(), 0);
+    assert_eq!(loc.region(), RegionId(0));
 }
 
 // -- try_move_on_surface (feasibility variant, gives None) --

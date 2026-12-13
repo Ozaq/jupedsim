@@ -6,7 +6,7 @@ use cgal_glue::visibility::{Scene, Seam, Segment, WallPart, visible_wall_parts};
 
 use crate::{
     error::{Error, Result},
-    geometry::{Location, RegionSplit, segment_grid::SegmentGrid},
+    geometry::{Location, RegionId, RegionSplit, segment_grid::SegmentGrid},
     kernel::Point,
     line_segment::LineSegment,
     mathematics::{max, min},
@@ -59,7 +59,7 @@ impl NaiveBoundaryIndex {
 
 impl BoundaryIndex for NaiveBoundaryIndex {
     fn query(&self, loc: &Location, maximum_distance: f64) -> Result<Vec<LineSegment>> {
-        Ok(self.regions[loc.region()]
+        Ok(self.regions[loc.region().0]
             .line_segments_in_distance_to(maximum_distance, loc.xy())
             .collect())
     }
@@ -71,7 +71,7 @@ pub struct RegionNode {
     pub walls: SegmentGrid,
     /// The seams of the region, each with the id of the region it leads into. Seams are stored once
     /// per direction.
-    pub seams: Vec<(usize, LineSegment)>,
+    pub seams: Vec<(RegionId, LineSegment)>,
 }
 
 /// The regions of the surface, by id, and how they hang together.
@@ -109,7 +109,7 @@ impl BoundaryIndex for PortalBoundaryIndex {
         if scene.walls.is_empty() {
             return Ok(Vec::new());
         }
-        let parts = visible_wall_parts(&scene, [p.x, p.y], loc.region(), maximum_distance)?;
+        let parts = visible_wall_parts(&scene, [p.x, p.y], loc.region().0, maximum_distance)?;
 
         // One stretch of wall can arrive here in several pieces that touch -- split where the box
         // happened to cross the wall, or seen through two windows whose views meet on it -- so the
@@ -155,7 +155,7 @@ fn collect_candidates(graph: &RegionGraph, p: Point, radius: f64) -> Scene {
         let seams = region.seams.iter().filter(|(_, s)| s.dist_to(p) <= radius);
         scene.seams.extend(seams.map(|&(neighbor, s)| Seam {
             segment: as_segment(s),
-            neighbor,
+            neighbor: neighbor.0,
         }));
         scene.seam_ends.push(scene.seams.len());
     }
@@ -300,7 +300,7 @@ pub fn create_per_region_segment_grids(
     let mut walls = vec![Vec::new(); region_split.count];
     for edge in mesh.edges().filter(|&e| mesh.is_border_edge(e)) {
         let (face, halfedge) = incident_face_and_halfedge(mesh, edge)?;
-        walls[region_split.region[face.index()]].push(segment_xy(mesh, halfedge));
+        walls[region_split.region[face.index()].0].push(segment_xy(mesh, halfedge));
     }
     Ok(walls.into_iter().map(SegmentGrid::new).collect())
 }
@@ -323,8 +323,8 @@ pub fn create_region_graph(mesh: &SurfaceMesh, region_split: &RegionSplit) -> Re
         };
         if left != right {
             let seam = segment_xy(mesh, halfedge);
-            graph[left].seams.push((right, seam));
-            graph[right]
+            graph[left.0].seams.push((right, seam));
+            graph[right.0]
                 .seams
                 .push((left, LineSegment::new(seam.p2, seam.p1)));
         }

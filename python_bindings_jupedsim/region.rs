@@ -3,7 +3,11 @@
 use std::sync::{Arc, OnceLock};
 
 use pyo3::prelude::*;
-use simulator::{geometry::Geometry, id_and_name::id_and_name, kernel::Point};
+use simulator::{
+    geometry::{Geometry, RegionId},
+    id_and_name::id_and_name,
+    kernel::Point,
+};
 
 use crate::{
     class::add_class,
@@ -36,14 +40,14 @@ pub struct PyRegion {
     /// A region exists before its geometry is built, so it refers to the scope that its builder
     /// shares with all its regions.
     pub scope: Arc<RegionScope>,
-    pub id: usize,
+    pub id: RegionId,
     /// Empty if the region has no name.
     pub name: String,
 }
 
 impl PyRegion {
     /// The region `id` of `geometry`. It has to exist.
-    pub fn of(geometry: &Arc<Geometry>, id: usize) -> Self {
+    pub fn of(geometry: &Arc<Geometry>, id: RegionId) -> Self {
         Self {
             scope: Arc::new(RegionScope {
                 geometry: OnceLock::from(geometry.clone()),
@@ -68,7 +72,7 @@ impl PyRegion {
     /// Numeric id of the region in its geometry.
     #[getter]
     fn id(&self) -> usize {
-        self.id
+        self.id.0
     }
 
     /// Name of the region; empty if it has none.
@@ -109,7 +113,7 @@ impl PyRegion {
     }
 
     fn __hash__(&self) -> u64 {
-        self.id as u64
+        self.id.0 as u64
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {

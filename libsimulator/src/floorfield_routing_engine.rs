@@ -6,11 +6,12 @@ use floorfield::{
 };
 
 use crate::{
-    destination::Destination,
     error::{Error, Result},
-    geometry::{AreaPiece, Geometry, Location},
+    geometry::{AreaPiece, Geometry, Location, RegionId},
     kernel::{Point, Vector},
 };
+
+pub use floorfield::DestinationId;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FloorfieldOptions {
@@ -108,9 +109,9 @@ fn to_floorfield(geometry: &Geometry) -> Result<RegionGraph> {
                     .collect(),
             })
             .collect(),
-        seams: graph
-            .iter()
-            .enumerate()
+        seams: (0..)
+            .map(RegionId)
+            .zip(graph)
             .flat_map(|(from, region)| {
                 region.seams.iter().map(move |&(to, edge)| Seam {
                     from,
@@ -158,7 +159,7 @@ impl FloorfieldRoutingEngine {
 
     /// Registers `pieces` as one destination. Routing heads for whichever piece is nearest in
     /// travel time.
-    pub fn register_destination(&mut self, pieces: &[AreaPiece]) -> Result<Destination> {
+    pub fn register_destination(&mut self, pieces: &[AreaPiece]) -> Result<DestinationId> {
         let pieces: Vec<floorfield::AreaPiece> = pieces
             .iter()
             .map(|piece| floorfield::AreaPiece {
@@ -166,11 +167,9 @@ impl FloorfieldRoutingEngine {
                 outer: to_ring(&piece.polygon),
             })
             .collect();
-        let id = self
-            .field
+        self.field
             .add_area_destination(&pieces)
-            .map_err(floorfield_error)?;
-        Ok(Destination::new(id))
+            .map_err(floorfield_error)
     }
 
     /// Whether an agent can be routed from `location`: a walkable cell of its region's grid lies
@@ -181,37 +180,47 @@ impl FloorfieldRoutingEngine {
             .region_can_route_from(location.region(), to_point(location.xy()))
     }
 
-    pub fn contains(&mut self, location: &Location, id: usize) -> Result<bool> {
-        Ok(self.travel_time(location, id)? == 0.0)
+    /// Whether `location` lies in `destination`, to the engine's resolution.
+    pub fn contains(&mut self, location: &Location, destination: DestinationId) -> Result<bool> {
+        Ok(self.travel_time(location, destination)? == 0.0)
     }
 
-    /// Travel time in seconds from `from` to destination `id`: the value of the grid cell nearest
-    /// to it, zero inside the destination, infinite if it cannot be reached from there.
-    pub fn travel_time(&mut self, from: &Location, id: usize) -> Result<f64> {
+    /// Travel time in seconds from `from` to `destination`: the value of the grid cell nearest to
+    /// `from`, zero inside the destination, infinite if it cannot be reached from there.
+    pub fn travel_time(&mut self, from: &Location, destination: DestinationId) -> Result<f64> {
         self.field
-            .region_travel_time(from.region(), to_point(from.xy()), id)
+            .region_travel_time(from.region(), to_point(from.xy()), destination)
             .map_err(floorfield_error)
     }
 
-    pub fn get_orientation(&mut self, from: &Location, id: usize) -> Result<Vector> {
+    /// Unit vector from `from` along the route to `destination`. Zero once inside it.
+    pub fn get_orientation(
+        &mut self,
+        from: &Location,
+        destination: DestinationId,
+    ) -> Result<Vector> {
         let direction = self
             .field
-            .region_direction(from.region(), to_point(from.xy()), id)
+            .region_direction(from.region(), to_point(from.xy()), destination)
             .map_err(floorfield_error)?;
         Ok(Vector::new(direction.x, direction.y))
     }
 
-    /// Travel times and directions to destination `id` over the grid of `region`. Solves the
-    /// destination on first use.
-    pub fn travel_times(&mut self, region: usize, id: usize) -> Result<TravelTimeGrid> {
+    /// Travel times and directions to `destination` over the grid of `region`. Solves the destination
+    /// on first use.
+    pub fn travel_times(
+        &mut self,
+        region: RegionId,
+        destination: DestinationId,
+    ) -> Result<TravelTimeGrid> {
         let info = self.grid_info(region)?;
         let values = self
             .field
-            .region_travel_times(region, id)
+            .region_travel_times(region, destination)
             .map_err(floorfield_error)?;
         let directions = self
             .field
-            .region_directions(region, id)
+            .region_directions(region, destination)
             .map_err(floorfield_error)?;
         Ok(TravelTimeGrid {
             info,
@@ -224,13 +233,13 @@ impl FloorfieldRoutingEngine {
     }
 
     /// Placement of the grid of `region`, which its travel times and speed fields lie on.
-    pub fn grid_info(&self, region: usize) -> Result<GridInfo> {
+    pub fn grid_info(&self, region: RegionId) -> Result<GridInfo> {
         let grid = self.field.region_grid(region).map_err(floorfield_error)?;
         Ok(grid.into())
     }
 
     /// The speed field of `region` used by every destination without an override there.
-    pub fn default_speed(&self, region: usize) -> Result<SpeedGrid> {
+    pub fn default_speed(&self, region: RegionId) -> Result<SpeedGrid> {
         Ok(SpeedGrid {
             info: self.grid_info(region)?,
             values: self
@@ -243,42 +252,51 @@ impl FloorfieldRoutingEngine {
     /// Replaces the default speed field of `region`: one value per cell of its grid, row-major,
     /// finite and at least 0.01 m/s on walkable cells; values on other cells are ignored.
     /// Destinations using it are solved again on their next query.
-    pub fn set_default_speed(&mut self, region: usize, values: &[f64]) -> Result<()> {
+    pub fn set_default_speed(&mut self, region: RegionId, values: &[f64]) -> Result<()> {
         self.field
             .set_region_default_speed(region, values)
             .map_err(floorfield_error)
     }
 
-    /// The speed field destination `id` is routed with in `region`: its override there, else the
+    /// The speed field `destination` is routed with in `region`: its override there, else the
     /// default.
-    pub fn speed(&self, region: usize, id: usize) -> Result<SpeedGrid> {
+    pub fn speed(&self, region: RegionId, destination: DestinationId) -> Result<SpeedGrid> {
         Ok(SpeedGrid {
             info: self.grid_info(region)?,
             values: self
                 .field
-                .region_speed(region, id)
+                .region_speed(region, destination)
                 .map_err(floorfield_error)?,
         })
     }
 
-    pub fn has_speed_override(&self, region: usize, id: usize) -> Result<bool> {
+    pub fn has_speed_override(&self, region: RegionId, destination: DestinationId) -> Result<bool> {
         self.field
-            .region_has_speed_override(region, id)
+            .region_has_speed_override(region, destination)
             .map_err(floorfield_error)
     }
 
-    /// Routes destination `id` with `values` in `region` instead of the default; same rules for
+    /// Routes `destination` with `values` in `region` instead of the default; same rules for
     /// `values` as [`Self::set_default_speed`]. Other destinations are not affected.
-    pub fn set_speed_override(&mut self, region: usize, id: usize, values: &[f64]) -> Result<()> {
+    pub fn set_speed_override(
+        &mut self,
+        region: RegionId,
+        destination: DestinationId,
+        values: &[f64],
+    ) -> Result<()> {
         self.field
-            .set_region_speed_override(region, id, values)
+            .set_region_speed_override(region, destination, values)
             .map_err(floorfield_error)
     }
 
-    /// Routes destination `id` with the default speed field of `region` again.
-    pub fn clear_speed_override(&mut self, region: usize, id: usize) -> Result<()> {
+    /// Routes `destination` with the default speed field of `region` again.
+    pub fn clear_speed_override(
+        &mut self,
+        region: RegionId,
+        destination: DestinationId,
+    ) -> Result<()> {
         self.field
-            .clear_region_speed_override(region, id)
+            .clear_region_speed_override(region, destination)
             .map_err(floorfield_error)
     }
 }

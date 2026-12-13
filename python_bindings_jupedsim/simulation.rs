@@ -9,7 +9,7 @@ use pyo3::{
     prelude::*,
 };
 use simulator::{
-    geometry::Location,
+    geometry::{Location, RegionId},
     id_and_name::id_and_name,
     operational_models::OperationalModelState,
     polygon::{PolyWithHoles, Polygon, Ring},
@@ -67,6 +67,7 @@ impl Area {
     }
 }
 
+/// With the id of the region that each of them lies in.
 type Areas = Vec<(Area, usize)>;
 
 /// The speed field that a user passes, whatever numpy makes an array of.
@@ -94,7 +95,7 @@ impl SpeedField<'_> {
     /// The values row by row. Fails unless the shape is (height, width) of the grid of the region:
     /// the floor field only checks the number of values, and a transposed array has the same number
     /// and would be taken row for column.
-    fn flat(&self, simulation: &Simulation, region_id: usize) -> PyResult<Vec<f64>> {
+    fn flat(&self, simulation: &Simulation, region_id: RegionId) -> PyResult<Vec<f64>> {
         let grid = call(|| simulation.grid_info(region_id))?;
         let shape = [grid.height as usize, grid.width as usize];
         match self.0.extract::<PyReadonlyArray2<'_, f64>>() {
@@ -140,8 +141,10 @@ impl PySimulation {
 
     fn add_stage(&self, kind: StageKind, areas: Areas, name: String) -> PyResult<u64> {
         let areas = areas.into_iter().map(|(area, region_id)| {
-            let polygon = area.polygon()?;
-            Ok(StageArea { polygon, region_id })
+            Ok(StageArea {
+                polygon: area.polygon()?,
+                region_id: RegionId(region_id),
+            })
         });
         let areas = areas.collect::<PyResult<_>>()?;
         let description = StageDescription { kind, areas };
@@ -386,7 +389,7 @@ impl PySimulation {
             .collect();
         let region_ids: Vec<u64> = locations
             .iter()
-            .map(|location| location.region() as u64)
+            .map(|location| location.region().0 as u64)
             .collect();
         Ok((
             array(py, [count], &ids)?,
@@ -408,7 +411,7 @@ impl PySimulation {
     fn default_speed_fields(&self) -> PyResult<BTreeMap<usize, PySpeedGrid>> {
         let fields = call(|| self.simulation.default_speed_fields())?;
         let fields = fields.into_iter();
-        Ok(fields.map(|(id, grid)| (id, PySpeedGrid(grid))).collect())
+        Ok(fields.map(|(id, grid)| (id.0, PySpeedGrid(grid))).collect())
     }
 
     /// By region id; None for a region without a speed field of its own.
@@ -419,14 +422,14 @@ impl PySimulation {
         let fields = call(|| self.simulation.custom_speed_fields(target_id.0.into()))?;
         let fields = fields.into_iter();
         Ok(fields
-            .map(|(id, grid)| (id, grid.map(PySpeedGrid)))
+            .map(|(id, grid)| (id.0, grid.map(PySpeedGrid)))
             .collect())
     }
 
     fn has_custom_speed_field(&self, target_id: Arg<u64>, region_id: Arg<usize>) -> PyResult<bool> {
         call(|| {
             self.simulation
-                .has_custom_speed_field(target_id.0.into(), region_id.0)
+                .has_custom_speed_field(target_id.0.into(), RegionId(region_id.0))
         })
     }
 
@@ -435,11 +438,9 @@ impl PySimulation {
         region_id: Arg<usize>,
         values: SpeedField<'_>,
     ) -> PyResult<()> {
-        let values = values.flat(&self.simulation, region_id.0)?;
-        call(|| {
-            self.simulation
-                .set_default_speed_field(region_id.0, &values)
-        })
+        let region_id = RegionId(region_id.0);
+        let values = values.flat(&self.simulation, region_id)?;
+        call(|| self.simulation.set_default_speed_field(region_id, &values))
     }
 
     fn set_custom_speed_field(
@@ -448,17 +449,18 @@ impl PySimulation {
         region_id: Arg<usize>,
         values: SpeedField<'_>,
     ) -> PyResult<()> {
-        let values = values.flat(&self.simulation, region_id.0)?;
+        let region_id = RegionId(region_id.0);
+        let values = values.flat(&self.simulation, region_id)?;
         call(|| {
             self.simulation
-                .set_custom_speed_field(target_id.0.into(), region_id.0, &values)
+                .set_custom_speed_field(target_id.0.into(), region_id, &values)
         })
     }
 
     fn clear_custom_speed_field(&self, target_id: Arg<u64>, region_id: Arg<usize>) -> PyResult<()> {
         call(|| {
             self.simulation
-                .clear_custom_speed_field(target_id.0.into(), region_id.0)
+                .clear_custom_speed_field(target_id.0.into(), RegionId(region_id.0))
         })
     }
 
@@ -467,7 +469,7 @@ impl PySimulation {
         let grids = call(|| self.simulation.travel_times(target_id.0.into()))?;
         let grids = grids.into_iter();
         Ok(grids
-            .map(|(id, grid)| (id, PyTravelTimeGrid(grid)))
+            .map(|(id, grid)| (id.0, PyTravelTimeGrid(grid)))
             .collect())
     }
 
@@ -488,7 +490,10 @@ impl PySimulation {
 
     fn agents_in_polygon(&self, polygon: Arg<Area>, region_id: Arg<usize>) -> PyResult<Vec<u64>> {
         let polygon = polygon.0.polygon()?;
-        let ids = call(|| self.simulation.agents_in_polygon(&polygon, region_id.0))?;
+        let ids = call(|| {
+            self.simulation
+                .agents_in_polygon(&polygon, RegionId(region_id.0))
+        })?;
         Ok(ids.into_iter().map(|id| id.get()).collect())
     }
 

@@ -8,7 +8,7 @@ use pyo3::{
     types::{PyDict, PyTuple},
 };
 use simulator::{
-    geometry::GeometryBuilder,
+    geometry::{GeometryBuilder, RegionId},
     id_and_name::id_and_name,
     line_segment::LineSegment,
     polygon::{PolyWithHoles, Ring},
@@ -55,7 +55,7 @@ struct ScopedGeometryBuilder {
 }
 
 impl ScopedGeometryBuilder {
-    fn region(&self, id: usize, name: String) -> PyRegion {
+    fn region(&self, id: RegionId, name: String) -> PyRegion {
         PyRegion {
             scope: self.scope.clone(),
             id,
@@ -63,7 +63,7 @@ impl ScopedGeometryBuilder {
         }
     }
 
-    fn own(&self, region: &PyRegion) -> PyResult<usize> {
+    fn own(&self, region: &PyRegion) -> PyResult<RegionId> {
         if !Arc::ptr_eq(&region.scope, &self.scope) {
             return Err(invalid_value(format!(
                 "Region {} belongs to another GeometryBuilder.",

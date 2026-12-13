@@ -9,7 +9,7 @@ use cgal_glue::{
 };
 
 use super::{
-    Region2d, RegionGraph2d, RegionSplit, SeamEdge,
+    Region2d, RegionGraph2d, RegionId, RegionSplit, SeamEdge,
     rings::{as_polygon, polygon_as_rings},
     validation::{
         DisplayPoint, find_clearance_violation, find_edge_clearance_violation, is_walkable_normal,
@@ -59,7 +59,7 @@ struct Region {
     name: String,
     /// The regions connected to this one, in the order they were, each with the global vertex ids
     /// of the shared edge.
-    seams: Vec<(usize, [usize; 2])>,
+    seams: Vec<(RegionId, [usize; 2])>,
 }
 
 impl Region {
@@ -96,7 +96,7 @@ impl GeometryBuilder {
         polygon: &PolyWithHoles,
         height: f64,
         name: &str,
-    ) -> Result<usize> {
+    ) -> Result<RegionId> {
         self.fail_if_built()?;
         self.fail_if_name_used(name)?;
         if !height.is_finite() || height.abs() > MAX_COORDINATE {
@@ -144,19 +144,19 @@ impl GeometryBuilder {
             name: name.to_owned(),
             seams: Vec::new(),
         });
-        Ok(self.regions.len() - 1)
+        Ok(RegionId(self.regions.len() - 1))
     }
 
     /// Adds a connector from an edge of one region to an edge of another and returns its id. For
     /// `name` see [`Self::add_region`].
     pub fn connect_regions(
         &mut self,
-        from_region: usize,
+        from_region: RegionId,
         from: LineSegment,
-        to_region: usize,
+        to_region: RegionId,
         to: LineSegment,
         name: &str,
-    ) -> Result<usize> {
+    ) -> Result<RegionId> {
         self.fail_if_built()?;
         self.fail_if_name_used(name)?;
         self.check_connectable(from_region, "fromRegion")?;
@@ -191,7 +191,7 @@ impl GeometryBuilder {
         let poly_with_holes =
             checked_connector(connector_polygon.map(|id| self.global_vertices[id]))?;
 
-        let connector_region = self.regions.len();
+        let connector_region = RegionId(self.regions.len());
         self.regions.push(Region {
             polygons: vec![connector_polygon.to_vec()],
             height: None,
@@ -199,7 +199,7 @@ impl GeometryBuilder {
             name: name.to_owned(),
             seams: vec![(to_region, [c, d])],
         });
-        self.regions[from_region]
+        self.regions[from_region.0]
             .seams
             .push((connector_region, [a, b]));
         Ok(connector_region)
@@ -233,7 +233,7 @@ impl GeometryBuilder {
         let mut face_regions = Vec::new();
         // Per global vertex. Vertices are added in the order the triangles need them.
         let mut mesh_vertices = vec![None; self.global_vertices.len()];
-        for (region_id, region) in self.regions.iter().enumerate() {
+        for (region_id, region) in self.regions_by_id() {
             // Already checked within add_region and connect_regions - but kept for safety.
             let triangles = self.triangulated(region)?.ok_or_else(|| {
                 Error::Internal(format!(
@@ -340,7 +340,7 @@ impl GeometryBuilder {
         height: f64,
     ) -> Result<()> {
         let bounds = Aabb::from_points(poly_with_holes.outer.iter().copied())?;
-        for (region_id, region) in self.regions.iter().enumerate() {
+        for (region_id, region) in self.regions_by_id() {
             let Some(region_height) = region.height else {
                 continue;
             };
@@ -376,6 +376,10 @@ impl GeometryBuilder {
         Ok(())
     }
 
+    fn regions_by_id(&self) -> impl Iterator<Item = (RegionId, &Region)> {
+        (0..).map(RegionId).zip(&self.regions)
+    }
+
     fn fail_if_built(&self) -> Result<()> {
         if self.built {
             return Err(Error::Simulation(
@@ -394,12 +398,12 @@ impl GeometryBuilder {
         Ok(())
     }
 
-    fn region_id_and_name(&self, region_id: usize) -> String {
-        id_and_name(region_id, &self.regions[region_id].name)
+    fn region_id_and_name(&self, region_id: RegionId) -> String {
+        id_and_name(region_id, &self.regions[region_id.0].name)
     }
 
-    fn check_connectable(&self, region_id: usize, argument: &str) -> Result<()> {
-        let Some(region) = self.regions.get(region_id) else {
+    fn check_connectable(&self, region_id: RegionId, argument: &str) -> Result<()> {
+        let Some(region) = self.regions.get(region_id.0) else {
             return Err(Error::NotFound(format!(
                 "Unknown region id used for {argument}: {region_id}"
             )));
@@ -414,12 +418,12 @@ impl GeometryBuilder {
     }
 
     /// The global vertex ids of an edge of a region, in ring order.
-    fn find_edge(&self, region_id: usize, edge: LineSegment) -> Result<[usize; 2]> {
+    fn find_edge(&self, region_id: RegionId, edge: LineSegment) -> Result<[usize; 2]> {
         // No need to compare z as regions by design cannot overlap in xy within a single region.
         let matches = |vertex_id: usize, p: Point| {
             (onto_xy(self.global_vertices[vertex_id]) - p).is_zero_length()
         };
-        self.regions[region_id]
+        self.regions[region_id.0]
             .polygons
             .iter()
             .flat_map(|ring| successive_pairs(ring))
@@ -471,12 +475,12 @@ impl GeometryBuilder {
                 seams: Vec::new(),
             })
             .collect();
-        for (from, region) in self.regions.iter().enumerate() {
+        for (from, region) in self.regions_by_id() {
             for &(to, seam) in &region.seams {
                 let [a, b] = seam.map(|id| onto_xy(self.global_vertices[id]));
                 for (region, neighbor) in [(from, to), (to, from)] {
-                    let edge = find_seam_edge(&graph[region].polygon, a, b)?;
-                    graph[region].seams.push((neighbor, edge));
+                    let edge = find_seam_edge(&graph[region.0].polygon, a, b)?;
+                    graph[region.0].seams.push((neighbor, edge));
                 }
             }
         }

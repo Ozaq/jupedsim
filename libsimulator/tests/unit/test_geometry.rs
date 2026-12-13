@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 use simulator::{
     error::Error,
-    geometry::{AreaPiece, Geometry, Location, NEAR_Z_TOLERANCE},
+    geometry::{AreaPiece, Geometry, Location, NEAR_Z_TOLERANCE, RegionId},
     kernel::{Point, Point3, Vector},
     line_segment::LineSegment,
     polygon::{Polygon, ring_orientation},
@@ -63,7 +63,7 @@ fn near_z(geo: &Geometry, x: f64, y: f64, z: f64, tolerance: f64) -> Location {
 
 /// Height at (x, y) in the given region, which has to lie there.
 #[track_caller]
-fn height_in_region(geo: &Geometry, region: usize, x: f64, y: f64) -> f64 {
+fn height_in_region(geo: &Geometry, region: RegionId, x: f64, y: f64) -> f64 {
     let location = geo.locate_in_region(region, Point::new(x, y)).unwrap();
     location.unwrap().point.z
 }
@@ -114,7 +114,7 @@ fn region_id_disambiguates_stacked_floors() {
 // -- get_location --
 
 #[track_caller]
-fn assert_no_location(geo: &Geometry, x: f64, y: f64, region: usize) {
+fn assert_no_location(geo: &Geometry, x: f64, y: f64, region: RegionId) {
     let error = geo.get_location(Point::new(x, y), region).unwrap_err();
     assert!(error.is_simulation_error());
 }
@@ -148,7 +148,7 @@ fn point_off_the_given_region_throws() {
 fn unknown_region_id_throws() {
     let stair = straight_stair_to_a_landing();
     assert_eq!(stair.geometry.region_count(), 3);
-    assert_no_location(&stair.geometry, 5., 4., 3);
+    assert_no_location(&stair.geometry, 5., 4., RegionId(3));
 }
 
 #[test]
@@ -203,7 +203,12 @@ fn keeps_the_polygon_it_was_lifted_from() {
 #[test]
 fn region_id_out_of_range_throws() {
     let room = rectangle_with_hole((0., 0.), (10., 10.), (4., 4.), (6., 6.));
-    assert!(room.geometry.polygon(1).unwrap_err().is_simulation_error());
+    assert!(
+        room.geometry
+            .polygon(RegionId(1))
+            .unwrap_err()
+            .is_simulation_error()
+    );
 }
 
 // -- model queries --
@@ -489,7 +494,9 @@ fn rejected_outside_boundary() {
 #[test]
 fn looking_for_walls_rejects_what_is_not_finite() {
     let geometry = rectangle((0., 0.), (10., 10.)).geometry;
-    let who = geometry.get_location(Point::new(5.0, 5.0), 0).unwrap();
+    let who = geometry
+        .get_location(Point::new(5.0, 5.0), RegionId(0))
+        .unwrap();
     for bad in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
         let walls = geometry.line_segments_in_range(&who, bad);
         assert!(matches!(walls, Err(Error::InvalidValue(_))), "{bad}");
@@ -510,7 +517,9 @@ fn looking_for_walls_rejects_what_is_not_finite() {
 #[test]
 fn looking_for_walls_accepts_huge_values() {
     let geometry = rectangle((0., 0.), (10., 10.)).geometry;
-    let who = geometry.get_location(Point::new(5.0, 5.0), 0).unwrap();
+    let who = geometry
+        .get_location(Point::new(5.0, 5.0), RegionId(0))
+        .unwrap();
     assert!(
         !geometry
             .no_geometry_along(&who, Vector::new(1e9, 1e9))
@@ -525,7 +534,9 @@ fn long_walls_on_a_grid_line_have_no_gap() {
     let geometry = rectangle((0., 0.), (40., 520.)).geometry;
     for step in 1..1040 {
         let y = f64::from(step) / 2.0;
-        let who = geometry.get_location(Point::new(1.0, y), 0).unwrap();
+        let who = geometry
+            .get_location(Point::new(1.0, y), RegionId(0))
+            .unwrap();
         let way = Vector::new(-2.0, 0.0);
         assert!(!geometry.no_geometry_along(&who, way).unwrap(), "{y}");
     }

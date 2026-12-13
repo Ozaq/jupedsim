@@ -32,6 +32,7 @@ use rings::{as_rings, polygon_as_rings, ring_as_rings};
 
 pub use area_piece::AreaPiece;
 pub use clearance_field::ClearanceField;
+pub use floorfield::RegionId;
 pub use geometry_builder::GeometryBuilder;
 pub use location::{Location, Walk};
 pub use region_split::{RegionMap, RegionSplit, split_into_regions};
@@ -75,7 +76,7 @@ pub struct Region2d {
     ///
     /// Note: There is always at most 1 connection between 2 regions as regions are connected via
     /// connectors which add a region of their own.
-    pub seams: Vec<(usize, SeamEdge)>,
+    pub seams: Vec<(RegionId, SeamEdge)>,
 }
 
 /// The regions, by id.
@@ -160,14 +161,14 @@ impl Geometry {
 
     /// The 2D polygon of the specified region. Fails for an unknown region, and if the geometry
     /// is built from a mesh.
-    pub fn polygon(&self, region_id: usize) -> Result<&PolyWithHoles> {
+    pub fn polygon(&self, region_id: RegionId) -> Result<&PolyWithHoles> {
         let Some(graph) = &self.region_graph_2d else {
             return Err(Error::Internal(
                 "Geometry is built from mesh and has no 2D polygons".into(),
             ));
         };
         graph
-            .get(region_id)
+            .get(region_id.0)
             .map(|region| &region.polygon)
             .ok_or_else(|| unknown_region(region_id))
     }
@@ -195,7 +196,7 @@ impl Geometry {
     /// Locate `xy` within region `region_id`: the face of that region whose (x,y)-projection
     /// contains `xy`, and the on-surface point (its z on that face's plane). `None` if `xy` is
     /// outside the region's footprint.
-    pub fn locate_in_region(&self, region_id: usize, xy: Point) -> Result<Option<FaceLocation>> {
+    pub fn locate_in_region(&self, region_id: RegionId, xy: Point) -> Result<Option<FaceLocation>> {
         Ok(self
             .faces_at(xy)?
             .into_iter()
@@ -237,8 +238,8 @@ impl Geometry {
 
     /// The place at `xy` in region `region_id`.
     /// Fails if `region_id` does not exist or `xy` is not in it.
-    pub fn get_location(&self, xy: Point, region_id: usize) -> Result<Location> {
-        if region_id >= self.region_count() {
+    pub fn get_location(&self, xy: Point, region_id: RegionId) -> Result<Location> {
+        if region_id.0 >= self.region_count() {
             return Err(unknown_region(region_id));
         }
         match self.locate_in_region(region_id, xy)? {
@@ -314,7 +315,7 @@ impl Geometry {
 
     /// The region the straight step `direction`, taken from `who`, leads to. `None` if it hits a
     /// wall.
-    fn region_reached(&self, who: &Location, direction: Vector) -> Result<Option<usize>> {
+    fn region_reached(&self, who: &Location, direction: Vector) -> Result<Option<RegionId>> {
         if !(direction.x.is_finite() && direction.y.is_finite()) {
             return Err(Error::InvalidValue(format!(
                 "The way to look for walls must be finite, got ({}, {}).",
@@ -323,7 +324,7 @@ impl Geometry {
             )));
         }
         let chord = LineSegment::new(who.xy(), who.xy() + direction);
-        let region = &self.region_graph[who.region()];
+        let region = &self.region_graph[who.region().0];
         let crosses_seam = region
             .seams
             .iter()
@@ -350,13 +351,18 @@ impl Geometry {
         self.region_split.count
     }
 
+    /// All regions, in ascending order.
+    pub fn region_ids(&self) -> impl Iterator<Item = RegionId> + use<> {
+        (0..self.region_count()).map(RegionId)
+    }
+
     /// Name of region `region_id`, which has to exist; empty if it has none.
-    pub fn region_name(&self, region_id: usize) -> &str {
-        &self.region_names[region_id]
+    pub fn region_name(&self, region_id: RegionId) -> &str {
+        &self.region_names[region_id.0]
     }
 
     /// Region id (0-based) of a single face, as assigned by the region overlay.
-    pub fn region_of(&self, face: FaceId) -> usize {
+    pub fn region_of(&self, face: FaceId) -> RegionId {
         self.region_split.region[face.index()]
     }
 
@@ -368,7 +374,7 @@ impl Geometry {
 
     /// The part of `p` inside the footprint of region `region_id`, as one or more pieces.
     /// Fails if `p` does not intersect that region.
-    pub fn clip_to_region(&self, p: &Polygon, region_id: usize) -> Result<Vec<AreaPiece>> {
+    pub fn clip_to_region(&self, p: &Polygon, region_id: RegionId) -> Result<Vec<AreaPiece>> {
         // Only the outer boundary is needed as agents never stand in a hole.
         let region = polygon_as_rings(self.polygon(region_id)?);
         let pieces: Vec<AreaPiece> = as_rings(&clip(&region, &ring_as_rings(p.ring()))?)
@@ -409,6 +415,6 @@ impl From<FaceHit> for FaceLocation {
     }
 }
 
-fn unknown_region(region_id: usize) -> Error {
+fn unknown_region(region_id: RegionId) -> Error {
     Error::NotFound(format!("Unknown region ID {region_id}"))
 }

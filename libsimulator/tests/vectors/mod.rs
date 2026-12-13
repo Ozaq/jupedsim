@@ -5,7 +5,7 @@
 use std::str::SplitWhitespace;
 
 use simulator::{
-    geometry::Location,
+    geometry::{Location, RegionId},
     kernel::Vector,
     operational_models::{
         AnticipationVelocityModel, AnticipationVelocityModelState, CollisionFreeSpeedModel,
@@ -67,6 +67,16 @@ macro_rules! integer_field {
     )*};
 }
 integer_field!(i32, u64, usize);
+
+impl Field for RegionId {
+    fn read(fields: &mut Fields<'_>) -> Self {
+        Self(fields.read())
+    }
+
+    fn write(&self, line: &mut String) {
+        self.0.write(line);
+    }
+}
 
 impl Field for Vector {
     fn read(fields: &mut Fields<'_>) -> Self {

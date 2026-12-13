@@ -5,7 +5,7 @@ use std::fmt::{self, Display, Formatter};
 use crate::{
     error::{Error, Result},
     fmt::FmtDouble,
-    geometry::{FaceLocation, Geometry, GeometryId},
+    geometry::{FaceLocation, Geometry, GeometryId, RegionId},
     kernel::{Point, Point3, Vector},
     line_segment::LineSegment,
     predicates::{Orientation, orientation},
@@ -21,7 +21,7 @@ use crate::{
 pub struct Location {
     geometry_id: GeometryId,
     xy: Point,
-    region_id: usize,
+    region_id: RegionId,
     /// Cache; always valid.
     face: FaceId,
     /// Cache.
@@ -40,7 +40,7 @@ impl Location {
     pub(super) fn new(
         geometry_id: GeometryId,
         xy: Point,
-        region_id: usize,
+        region_id: RegionId,
         face: FaceId,
         z: f64,
     ) -> Self {
@@ -58,7 +58,7 @@ impl Location {
         self.xy
     }
 
-    pub fn region(&self) -> usize {
+    pub fn region(&self) -> RegionId {
         self.region_id
     }
 

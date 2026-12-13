@@ -4,7 +4,7 @@ use std::sync::Arc;
 use simulator::{
     Error,
     floorfield_routing_engine::FloorfieldOptions,
-    geometry::{AreaPiece, Geometry},
+    geometry::{AreaPiece, Geometry, RegionId},
     kernel::Point,
     route::RouteId,
     routing_engine::RoutingEngine,
@@ -21,7 +21,7 @@ fn engine_on(geometry: &Arc<Geometry>) -> RoutingEngine {
     RoutingEngine::new(Arc::clone(geometry), FloorfieldOptions::default()).unwrap()
 }
 
-fn piece(lower: Xy, upper: Xy, region_id: usize) -> AreaPiece {
+fn piece(lower: Xy, upper: Xy, region_id: RegionId) -> AreaPiece {
     AreaPiece {
         polygon: rectangle_points(lower, upper),
         region_id,
@@ -86,7 +86,7 @@ fn errors_of_the_floor_field_keep_their_text() {
     );
     let engine = engine_on(&room.geometry);
     assert_eq!(
-        text(engine.grid_info(7).unwrap_err()),
+        text(engine.grid_info(RegionId(7)).unwrap_err()),
         "Floor field: unknown region 7"
     );
     let mesh = Geometry::new(mesh_fixtures::switchback_stair(false)).unwrap();

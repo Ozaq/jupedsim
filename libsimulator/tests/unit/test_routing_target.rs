@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 use simulator::{
-    geometry::{Geometry, Location},
+    geometry::{Geometry, Location, RegionId},
     kernel::Point,
     routing_target::came_close_to_target,
 };
 
 use crate::geometry_fixtures::{Xy, stacked_floors_with_ramp, two_rooms};
 
-fn location(geometry: &Geometry, (x, y): Xy, region: usize) -> Location {
+fn location(geometry: &Geometry, (x, y): Xy, region: RegionId) -> Location {
     geometry.get_location(Point::new(x, y), region).unwrap()
 }
 
@@ -37,7 +37,7 @@ fn agent_that_did_not_move() {
 #[test]
 fn target_near_a_seam() {
     let rooms = two_rooms();
-    let at = |p: Xy, region: usize| location(&rooms.geometry, p, region);
+    let at = |p: Xy, region: RegionId| location(&rooms.geometry, p, region);
     let before_seam = at((9.9, 5.), rooms.room_1);
     let between_seams = at((10.5, 5.), rooms.connector);
     let behind_seam = at((11.1, 5.), rooms.room_2);
@@ -62,7 +62,7 @@ fn target_near_a_seam() {
 #[test]
 fn target_on_another_floor() {
     let floors = stacked_floors_with_ramp(3.0);
-    let at = |p: Xy, region: usize| location(&floors.geometry, p, region);
+    let at = |p: Xy, region: RegionId| location(&floors.geometry, p, region);
     let from = at((2., 2.), floors.room_2);
     let to = at((4., 2.), floors.room_2);
 

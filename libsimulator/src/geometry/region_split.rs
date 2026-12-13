@@ -2,7 +2,7 @@
 
 use std::{cmp::Ordering, collections::HashMap};
 
-use super::projected_boundary::is_projection_strictly_simple;
+use super::{RegionId, projected_boundary::is_projection_strictly_simple};
 use crate::{
     kernel::Point3,
     mathematics::min,
@@ -10,13 +10,12 @@ use crate::{
     surface_mesh::{FaceId, HalfedgeId, SurfaceMesh},
 };
 
-/// Face -> 0-based region id, indexed by the face index.
-pub type RegionMap = Vec<usize>;
+/// The region of every face, indexed by the face index.
+pub type RegionMap = Vec<RegionId>;
 
 /// Result of a region split: the per-face region ids plus the region count.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RegionSplit {
-    /// Region id per face, indexed by face index.
     pub region: RegionMap,
     /// Number of regions produced.
     pub count: usize,
@@ -56,7 +55,7 @@ pub fn split_into_regions(mesh: &SurfaceMesh) -> RegionSplit {
         .map(|&patch| {
             *compact[region_of_patch[patch]].get_or_insert_with(|| {
                 count += 1;
-                count - 1
+                RegionId(count - 1)
             })
         })
         .collect();

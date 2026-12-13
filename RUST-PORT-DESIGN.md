@@ -81,7 +81,8 @@ Compile flags for the glue: C++20, `-ffp-contract=off`, `-frounding-math` (GCC),
 - `Location`: `Copy`, `{geometry_id, xy, region, face, z}`. No pointer: methods that need the
   geometry take `&Geometry`. `geometry_id` comes from a process-wide counter (`belongs_to`).
 - `Geometry`: immutable, shared as `Arc<Geometry>`.
-- `Destination`: a `Copy` id; its methods take the routing engine.
+- `RegionId`, `DestinationId`: indices into what holds one entry per region or destination, defined in
+  `floorfield`. Many functions take one of each. Such tables are indexed with `table[region.0]`.
 - Agents: `Vec<GenericAgent>`. The neighborhood grid stores **indices** into it, in the order the
   C++ stores pointers, so neighbor order is identical.
 - `OperationalModelState`: enum, variants in C++ order. Accessors return `Error::WrongStateType`.

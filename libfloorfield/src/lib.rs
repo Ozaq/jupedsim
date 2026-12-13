@@ -21,7 +21,30 @@ pub mod geometry;
 pub mod multi_region;
 pub mod region_graph;
 
+use std::fmt;
+
 use multi_region::{MultiRegionError, MultiRegionFloorfield};
+
+/// A region, as its index in [`RegionGraph::regions`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RegionId(pub usize);
+
+impl fmt::Display for RegionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+/// A destination of a [`MultiRegionFloorfield`]. They are numbered in the order
+/// in which they are added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DestinationId(pub usize);
+
+impl fmt::Display for DestinationId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
 
 /// 2-D point.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,8 +76,8 @@ pub struct Region {
 /// region. Seam edges are portals; all other edges are walls.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Seam {
-    pub from: usize,
-    pub to: usize,
+    pub from: RegionId,
+    pub to: RegionId,
     pub ring: u32,
     pub index: u32,
 }
@@ -72,7 +95,7 @@ pub struct RegionGraph {
 /// without holes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AreaPiece {
-    pub region: usize,
+    pub region: RegionId,
     pub outer: Ring,
 }
 
@@ -90,7 +113,7 @@ pub struct GridInfo {
 /// f32.
 impl MultiRegionFloorfield {
     /// Where `region`'s grid lies; `region_travel_times` is row-major on it.
-    pub fn region_grid(&self, region: usize) -> Result<GridInfo, MultiRegionError> {
+    pub fn region_grid(&self, region: RegionId) -> Result<GridInfo, MultiRegionError> {
         let g = self.grid(region)?;
         Ok(GridInfo {
             origin_x: g.origin[0],
@@ -104,7 +127,7 @@ impl MultiRegionFloorfield {
     /// The speed field of `region` used by every destination without an
     /// override there, row-major: positive on walkable cells, 0 on all
     /// others. Which cells are walkable is fixed by the geometry.
-    pub fn region_default_speed(&self, region: usize) -> Result<Vec<f64>, MultiRegionError> {
+    pub fn region_default_speed(&self, region: RegionId) -> Result<Vec<f64>, MultiRegionError> {
         Ok(widen(self.default_speed(region)?))
     }
 
@@ -114,7 +137,7 @@ impl MultiRegionFloorfield {
     /// next query.
     pub fn set_region_default_speed(
         &mut self,
-        region: usize,
+        region: RegionId,
         values: &[f64],
     ) -> Result<(), MultiRegionError> {
         self.set_default_speed(region, &narrow(values))
@@ -122,15 +145,19 @@ impl MultiRegionFloorfield {
 
     /// The speed field used to solve this `region` for this destination `dest`.
     /// If a custom speed field has been set it is returned otherwise the default field is returned.
-    pub fn region_speed(&self, region: usize, dest: usize) -> Result<Vec<f64>, MultiRegionError> {
+    pub fn region_speed(
+        &self,
+        region: RegionId,
+        dest: DestinationId,
+    ) -> Result<Vec<f64>, MultiRegionError> {
         Ok(widen(self.speed(region, dest)?))
     }
 
     /// Whether `dest` has a custom speed field in `region`.
     pub fn region_has_speed_override(
         &self,
-        region: usize,
-        dest: usize,
+        region: RegionId,
+        dest: DestinationId,
     ) -> Result<bool, MultiRegionError> {
         self.has_speed_override(region, dest)
     }
@@ -140,8 +167,8 @@ impl MultiRegionFloorfield {
     /// destinations are not affected.
     pub fn set_region_speed_override(
         &mut self,
-        region: usize,
-        dest: usize,
+        region: RegionId,
+        dest: DestinationId,
         values: &[f64],
     ) -> Result<(), MultiRegionError> {
         self.set_speed_override(region, dest, &narrow(values))
@@ -150,8 +177,8 @@ impl MultiRegionFloorfield {
     /// Solve `dest` with the default speed field of `region` again.
     pub fn clear_region_speed_override(
         &mut self,
-        region: usize,
-        dest: usize,
+        region: RegionId,
+        dest: DestinationId,
     ) -> Result<(), MultiRegionError> {
         self.clear_speed_override(region, dest)
     }
@@ -159,7 +186,7 @@ impl MultiRegionFloorfield {
     /// Whether `region_direction` and `region_travel_time` find a cell for `p`,
     /// a point of `region`: they fail with "not walkable" where this is
     /// false, and only there.
-    pub fn region_can_route_from(&self, region: usize, p: Point2d) -> bool {
+    pub fn region_can_route_from(&self, region: RegionId, p: Point2d) -> bool {
         self.can_route_from(region, p.x, p.y)
     }
 
@@ -171,9 +198,9 @@ impl MultiRegionFloorfield {
     /// a moving agent is in, also across seams (the geometry does).
     pub fn region_direction(
         &mut self,
-        region: usize,
+        region: RegionId,
         p: Point2d,
-        dest: usize,
+        dest: DestinationId,
     ) -> Result<Point2d, MultiRegionError> {
         let (x, y) = self.direction(region, p.x, p.y, dest)?;
         Ok(Point2d { x, y })
@@ -183,9 +210,9 @@ impl MultiRegionFloorfield {
     /// the destination on first use.
     pub fn region_travel_time(
         &mut self,
-        region: usize,
+        region: RegionId,
         p: Point2d,
-        dest: usize,
+        dest: DestinationId,
     ) -> Result<f64, MultiRegionError> {
         self.travel_time(region, p.x, p.y, dest).map(f64::from)
     }
@@ -194,8 +221,8 @@ impl MultiRegionFloorfield {
     /// obstacles. Solves the destination on first use.
     pub fn region_travel_times(
         &mut self,
-        region: usize,
-        dest: usize,
+        region: RegionId,
+        dest: DestinationId,
     ) -> Result<Vec<f64>, MultiRegionError> {
         Ok(widen(&self.travel_times(region, dest)?))
     }
@@ -206,8 +233,8 @@ impl MultiRegionFloorfield {
     /// use.
     pub fn region_directions(
         &mut self,
-        region: usize,
-        dest: usize,
+        region: RegionId,
+        dest: DestinationId,
     ) -> Result<Vec<Point2d>, MultiRegionError> {
         Ok(self
             .directions(region, dest)?
@@ -232,6 +259,11 @@ fn narrow(values: &[f64]) -> Vec<f32> {
 pub(crate) mod test_support {
     //! Building input structs in tests.
     use super::*;
+
+    pub const R0: RegionId = RegionId(0);
+    pub const R1: RegionId = RegionId(1);
+    pub const R2: RegionId = RegionId(2);
+    pub const R3: RegionId = RegionId(3);
 
     pub fn ring(xy: &[f64]) -> Ring {
         Ring {
@@ -261,6 +293,7 @@ pub(crate) mod test_support {
     /// Regions `a` and `b` joined through outer edges `edge_a` and `edge_b`:
     /// the seam in both directions.
     pub fn join(a: usize, edge_a: u32, b: usize, edge_b: u32) -> [Seam; 2] {
+        let (a, b) = (RegionId(a), RegionId(b));
         [
             Seam {
                 from: a,
@@ -277,7 +310,7 @@ pub(crate) mod test_support {
         ]
     }
 
-    pub fn piece(region: usize, outer: Ring) -> AreaPiece {
+    pub fn piece(region: RegionId, outer: Ring) -> AreaPiece {
         AreaPiece { region, outer }
     }
 }
@@ -305,7 +338,7 @@ mod tests {
     }
 
     /// Travel time at a world point in `region`.
-    fn tt_at(ff: &MultiRegionFloorfield, tt: &[f64], region: usize, x: f64, y: f64) -> f64 {
+    fn tt_at(ff: &MultiRegionFloorfield, tt: &[f64], region: RegionId, x: f64, y: f64) -> f64 {
         let g = ff.grid(region).unwrap();
         let [col, row] = g.cell_of(x, y);
         tt[row as usize * g.width as usize + col as usize]
@@ -324,17 +357,17 @@ mod tests {
     #[test]
     fn single_region_routes_from_the_room_not_from_far_outside() {
         let ff = room();
-        assert!(ff.region_can_route_from(0, pt(10.0, 5.0)));
-        assert!(!ff.region_can_route_from(0, pt(-1.0, 5.0)));
-        assert!(!ff.region_can_route_from(0, pt(25.0, 5.0)));
+        assert!(ff.region_can_route_from(R0, pt(10.0, 5.0)));
+        assert!(!ff.region_can_route_from(R0, pt(-1.0, 5.0)));
+        assert!(!ff.region_can_route_from(R0, pt(25.0, 5.0)));
     }
 
     #[test]
     fn single_region_travel_time_grows_with_distance_from_the_exit() {
         let mut ff = room();
-        let exit = ff.add_point_destination(0, 0.5, 5.0).unwrap();
-        let tt = ff.region_travel_times(0, exit).unwrap();
-        let at = |x: f64, y: f64| tt_at(&ff, &tt, 0, x, y);
+        let exit = ff.add_point_destination(R0, 0.5, 5.0).unwrap();
+        let tt = ff.region_travel_times(R0, exit).unwrap();
+        let at = |x: f64, y: f64| tt_at(&ff, &tt, R0, x, y);
         assert!(at(5.0, 5.0) < at(10.0, 5.0));
         assert!(at(10.0, 5.0) < at(19.0, 5.0));
     }
@@ -342,8 +375,8 @@ mod tests {
     #[test]
     fn single_region_direction_is_a_unit_vector_toward_the_exit() {
         let mut ff = room();
-        let exit = ff.add_point_destination(0, 0.5, 5.0).unwrap();
-        let d = ff.region_direction(0, pt(15.0, 5.0), exit).unwrap();
+        let exit = ff.add_point_destination(R0, 0.5, 5.0).unwrap();
+        let d = ff.region_direction(R0, pt(15.0, 5.0), exit).unwrap();
         assert!((d.x.hypot(d.y) - 1.0).abs() < 1e-12, "unit length: {d:?}");
         assert!(
             d.x < -0.99,
@@ -354,15 +387,15 @@ mod tests {
     #[test]
     fn region_directions_match_the_direction_at_each_cell_centre() {
         let mut ff = room();
-        let exit = ff.add_point_destination(0, 0.5, 5.0).unwrap();
-        let tt = ff.region_travel_times(0, exit).unwrap();
-        let dirs = ff.region_directions(0, exit).unwrap();
-        let grid = *ff.grid(0).unwrap();
+        let exit = ff.add_point_destination(R0, 0.5, 5.0).unwrap();
+        let tt = ff.region_travel_times(R0, exit).unwrap();
+        let dirs = ff.region_directions(R0, exit).unwrap();
+        let grid = *ff.grid(R0).unwrap();
         assert_eq!(dirs.len(), tt.len());
         for (cell, (d, t)) in (0u32..).zip(dirs.iter().zip(&tt)) {
             if t.is_finite() {
                 let (x, y) = grid.cell_center(cell);
-                let at = ff.region_direction(0, pt(x, y), exit).unwrap();
+                let at = ff.region_direction(R0, pt(x, y), exit).unwrap();
                 let off = (d.x - at.x).hypot(d.y - at.y);
                 assert!(off < 1e-12, "cell {cell}: {d:?} vs {at:?}");
             } else {
@@ -374,14 +407,14 @@ mod tests {
     #[test]
     fn single_region_directions_lead_to_the_exit() {
         let mut ff = room();
-        let exit = ff.add_point_destination(0, 0.5, 5.0).unwrap();
-        let tt = ff.region_travel_times(0, exit).unwrap();
+        let exit = ff.add_point_destination(R0, 0.5, 5.0).unwrap();
+        let tt = ff.region_travel_times(R0, exit).unwrap();
         // One region: following the directions needs no region tracking.
         // Steps of one cell length, until the exit's cell (travel time 0).
         let (mut x, mut y) = (18.0, 5.0);
         let mut steps = 0;
-        while tt_at(&ff, &tt, 0, x, y) > 0.0 && steps < 1000 {
-            let d = ff.region_direction(0, pt(x, y), exit).unwrap();
+        while tt_at(&ff, &tt, R0, x, y) > 0.0 && steps < 1000 {
+            let d = ff.region_direction(R0, pt(x, y), exit).unwrap();
             (x, y) = (x + 0.25 * d.x, y + 0.25 * d.y);
             steps += 1;
         }
@@ -405,15 +438,15 @@ mod tests {
 
         let mut ff = floorfield(&graph, 0.25, 0.5).unwrap();
         assert!(ff.seam_pair_count(0) > 0 && ff.seam_pair_count(1) > 0);
-        assert!(ff.region_can_route_from(1, pt(9.0, 3.0)));
+        assert!(ff.region_can_route_from(R1, pt(9.0, 3.0)));
 
-        let dest = ff.add_point_destination(1, 9.5, 3.5).unwrap();
-        let tt = ff.region_travel_times(0, dest).unwrap();
+        let dest = ff.add_point_destination(R1, 9.5, 3.5).unwrap();
+        let tt = ff.region_travel_times(R0, dest).unwrap();
         assert!(
-            tt_at(&ff, &tt, 0, 1.0, 1.0).is_finite(),
+            tt_at(&ff, &tt, R0, 1.0, 1.0).is_finite(),
             "the field reaches across the seam"
         );
-        let d = ff.region_direction(0, pt(1.0, 1.0), dest).unwrap();
+        let d = ff.region_direction(R0, pt(1.0, 1.0), dest).unwrap();
         assert!(d.x > 0.0, "heads towards the seam");
     }
 }
