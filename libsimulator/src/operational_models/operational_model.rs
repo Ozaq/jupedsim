@@ -55,6 +55,66 @@ pub fn validate_constraint<T: ConstraintValue>(
     )))
 }
 
+/// Fails if a neighbor of the new `agent` is closer than the radii of both allow, or a wall is
+/// closer than `radius`, the one of the agent.
+pub(super) fn validate_no_contact(
+    agent: &GenericAgent,
+    view: &AgentView<'_>,
+    radius: f64,
+    radius_of: impl Fn(&OperationalModelState) -> Result<f64>,
+) -> Result<()> {
+    let here = agent.location.xy();
+    for neighbor in view.other_agents_in_range(2.0)? {
+        let contact_distance = radius + radius_of(&neighbor.state)?;
+        let distance = neighbor.relative_position.norm();
+        if contact_distance >= distance {
+            return Err(Error::InvalidValue(format!(
+                "Model constraint violation: Agent {here} too close to agent {}: distance {}",
+                here + neighbor.relative_position,
+                FmtDouble(distance),
+            )));
+        }
+    }
+    if view.walls_in_range(radius)?.next().is_some() {
+        return Err(Error::InvalidValue(format!(
+            "Model constraint violation: Agent at {here} too close to geometry boundaries, \
+             distance < {}",
+            FmtDouble(radius),
+        )));
+    }
+    Ok(())
+}
+
+/// More lenient than [`validate_no_contact`]: the center of a neighbor may not be within `radius`
+/// of the new `agent`, and no wall within half of it.
+pub(super) fn validate_limited_overlap(
+    agent: &GenericAgent,
+    view: &AgentView<'_>,
+    radius: f64,
+) -> Result<()> {
+    let here = agent.location.xy();
+    for neighbor in view.other_agents_in_range(2.0)? {
+        let distance = neighbor.relative_position.norm();
+        if radius >= distance {
+            return Err(Error::InvalidValue(format!(
+                "Model constraint violation: Agent at {here} too close to agent at {}: distance \
+                 {}, radius {}",
+                here + neighbor.relative_position,
+                FmtDouble(distance),
+                FmtDouble(radius),
+            )));
+        }
+    }
+    if view.walls_in_range(radius / 2.0)?.next().is_some() {
+        return Err(Error::InvalidValue(format!(
+            "Model constraint violation: Agent at {here} too close to geometry boundaries, \
+             distance < {}/2",
+            FmtDouble(radius),
+        )));
+    }
+    Ok(())
+}
+
 pub trait OperationalModel: Send {
     fn model_type(&self) -> OperationalModelType;
 

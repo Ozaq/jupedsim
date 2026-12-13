@@ -99,7 +99,7 @@ fn an_unseeded_slot_is_refused() {
 }
 
 fn warp_driver() -> WarpDriverModel {
-    WarpDriverModel::new(WarpDriverParameters::with_sigma(0.3))
+    WarpDriverModel::new(WarpDriverParameters::with_sigma(0.3)).unwrap()
 }
 
 fn anticipation_velocity() -> AnticipationVelocityModel {
@@ -217,25 +217,25 @@ fn expect_unseeded_states_to_be_refused(mut model: impl OperationalModel + 'stat
 }
 
 #[test]
-#[ignore = "needs the geometry and the models"]
+#[ignore = "needs the geometry"]
 fn warp_driver_results_do_not_depend_on_the_step_order() {
     expect_results_independent_of_step_order(warp_driver);
 }
 
 #[test]
-#[ignore = "needs the geometry and the models"]
+#[ignore = "needs the geometry"]
 fn anticipation_velocity_results_do_not_depend_on_the_step_order() {
     expect_results_independent_of_step_order(anticipation_velocity);
 }
 
 #[test]
-#[ignore = "needs the geometry and the models"]
+#[ignore = "needs the geometry"]
 fn warp_driver_refuses_an_unseeded_state() {
     expect_unseeded_states_to_be_refused(warp_driver());
 }
 
 #[test]
-#[ignore = "needs the geometry and the models"]
+#[ignore = "needs the geometry"]
 fn anticipation_velocity_refuses_an_unseeded_state() {
     expect_unseeded_states_to_be_refused(anticipation_velocity());
 }
