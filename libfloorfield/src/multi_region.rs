@@ -218,7 +218,7 @@ impl MultiRegionFloorfield {
             cell_size,
             wall_influence_radius,
         } = *settings;
-        region_graph::validate_graph(graph)?;
+        let directed = region_graph::checked_seams(graph)?;
         validate_settings(settings)?;
         // The lattice is anchored at the lower-left corner of everything.
         let mut origin = [f64::INFINITY; 2];
@@ -241,7 +241,6 @@ impl MultiRegionFloorfield {
             .collect();
         check_cell_counts(&spec, &boxes)?;
 
-        let directed = region_graph::directed_seams(graph);
         let regions: Vec<RegionGrid> = graph
             .regions
             .iter()
@@ -1186,7 +1185,7 @@ fn unique(cells: impl Iterator<Item = u32>) -> Vec<u32> {
 }
 
 /// Both settings must be positive and finite. (The graph is checked by
-/// `region_graph::validate_graph`.)
+/// `region_graph::checked_seams`.)
 fn validate_settings(settings: &FieldSettings) -> Result<()> {
     let invalid = |msg: &str| Err(MultiRegionError::InvalidInput(msg.to_string()));
     // `!(x > 0.0)` also rejects NaN.

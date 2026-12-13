@@ -22,11 +22,12 @@ pub(crate) struct DirectedSeam {
     pub b: [f64; 2],
 }
 
-/// Check a graph: at least one region; every ring at least 3 finite points;
-/// every seam between two existing, distinct regions, through an existing
-/// edge of non-zero length; every seam given in both directions, and only
-/// once.
-pub(crate) fn validate_graph(graph: &RegionGraph) -> Result<()> {
+/// Check a graph and give its seams with their segments, in input order.
+/// There has to be at least one region; every ring needs at least 3 finite
+/// points; every seam has to lie between two existing, distinct regions,
+/// through an existing edge of non-zero length, and has to be given in both
+/// directions, and only once.
+pub(crate) fn checked_seams(graph: &RegionGraph) -> Result<Vec<DirectedSeam>> {
     let invalid = |msg: String| Err(MultiRegionError::InvalidInput(msg));
     if graph.regions.is_empty() {
         return invalid("the region graph has no regions".into());
@@ -37,6 +38,7 @@ pub(crate) fn validate_graph(graph: &RegionGraph) -> Result<()> {
     }
 
     let n = graph.regions.len();
+    let mut seams = Vec::with_capacity(graph.seams.len());
     let mut directed = HashSet::new();
     for (k, seam) in graph.seams.iter().enumerate() {
         let (from, to) = (seam.from, seam.to);
@@ -61,6 +63,12 @@ pub(crate) fn validate_graph(graph: &RegionGraph) -> Result<()> {
         if !directed.insert((from, to)) {
             return invalid(format!("seam {k}: {from} -> {to} is given twice"));
         }
+        seams.push(DirectedSeam {
+            from,
+            to,
+            a: [a.x, a.y],
+            b: [b.x, b.y],
+        });
     }
     if let Some(&(from, to)) = directed
         .iter()
@@ -70,7 +78,7 @@ pub(crate) fn validate_graph(graph: &RegionGraph) -> Result<()> {
             "seam {from} -> {to} is missing its reverse direction"
         ));
     }
-    Ok(())
+    Ok(seams)
 }
 
 fn validate_region(region: &Region) -> std::result::Result<(), String> {
@@ -103,24 +111,6 @@ fn end_points(region: &Region, edge: RingEdge) -> Option<(Point2d, Point2d)> {
     (i < n).then(|| (ring.points[i], ring.points[(i + 1) % n]))
 }
 
-/// The seams of a validated graph with their segments, in input order.
-pub(crate) fn directed_seams(graph: &RegionGraph) -> Vec<DirectedSeam> {
-    graph
-        .seams
-        .iter()
-        .map(|seam| {
-            let (a, b) =
-                end_points(&graph.regions[seam.from.0], seam.edge).expect("a validated seam");
-            DirectedSeam {
-                from: seam.from,
-                to: seam.to,
-                a: [a.x, a.y],
-                b: [b.x, b.y],
-            }
-        })
-        .collect()
-}
-
 /// Portal edges of `region` in a validated graph: the edges its seams run
 /// through.
 pub(crate) fn portals(graph: &RegionGraph, region: RegionId) -> HashSet<RingEdge> {
@@ -150,7 +140,7 @@ mod tests {
 
     /// Whether `graph` is rejected, with `what` in the message.
     fn rejected(graph: &RegionGraph, what: &str) -> bool {
-        match validate_graph(graph) {
+        match checked_seams(graph) {
             Err(MultiRegionError::InvalidInput(msg)) => msg.contains(what),
             _ => false,
         }
@@ -159,9 +149,8 @@ mod tests {
     #[test]
     fn seams_are_read_off_the_rings() {
         let mut graph = two_rooms();
-        validate_graph(&graph).unwrap();
         assert_eq!(
-            directed_seams(&graph),
+            checked_seams(&graph).unwrap(),
             vec![
                 DirectedSeam {
                     from: R0,
@@ -192,9 +181,8 @@ mod tests {
             to: R1,
             edge: edge(0, 2),
         });
-        validate_graph(&graph).unwrap();
-        assert_eq!(directed_seams(&graph)[2].a, [7., 2.]);
-        assert_eq!(directed_seams(&graph)[2].b, [8., 2.]);
+        let seam = checked_seams(&graph).unwrap()[2];
+        assert_eq!((seam.a, seam.b), ([7., 2.], [8., 2.]));
         assert_eq!(portals(&graph, R1), HashSet::from([edge(0, 3), edge(1, 1)]));
     }
 
