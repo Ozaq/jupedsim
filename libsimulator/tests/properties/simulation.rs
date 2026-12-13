@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Random sequences of operations on a simulation keep the invariants that every sequence has,
-//! and the same sequence twice gives the same bits.
+//! and the same sequence twice gives the same bits, also if it goes on in a fork again and again.
 use std::{collections::BTreeSet, sync::Arc};
 
 use proptest::prelude::*;
@@ -221,10 +221,12 @@ fn check_agents_in_range(
     Ok(())
 }
 
-/// Plays the operations and returns what the simulation looked like after each.
-fn play(operations: &[Operation]) -> Result<Vec<Vec<String>>, TestCaseError> {
+/// Plays the operations and returns what the simulation looked like after each. With `forking`, a fork
+/// takes the place of the simulation after each of them.
+fn play(operations: &[Operation], forking: bool) -> Result<Vec<Vec<String>>, TestCaseError> {
     let model = CollisionFreeSpeedModelTordeux2016::new(8.0, 0.1, 5.0, 0.02);
-    let sim = Simulation::new(Box::new(model), room(), DT, FloorfieldOptions::default()).unwrap();
+    let mut sim =
+        Simulation::new(Box::new(model), room(), DT, FloorfieldOptions::default()).unwrap();
     let waypoint = sim
         .add_stage(&square(StageKind::Waypoint, (17.0, 4.0)), String::new())
         .unwrap();
@@ -383,6 +385,9 @@ fn play(operations: &[Operation]) -> Result<Vec<Vec<String>>, TestCaseError> {
         }
         check_invariants(&sim, iterations)?;
         snapshots.push(snapshot(&sim));
+        if forking {
+            sim = sim.fork().unwrap();
+        }
     }
     Ok(snapshots)
 }
@@ -392,8 +397,15 @@ proptest! {
 
     #[test]
     fn invariants_hold_and_the_same_operations_give_the_same_bits(operations in operations()) {
-        let first = play(&operations)?;
-        let second = play(&operations)?;
+        let first = play(&operations, false)?;
+        let second = play(&operations, false)?;
         prop_assert_eq!(first, second);
+    }
+
+    #[test]
+    fn forks_give_the_same_bits(operations in operations()) {
+        let expected = play(&operations, false)?;
+        let forked = play(&operations, true)?;
+        prop_assert_eq!(forked, expected);
     }
 }

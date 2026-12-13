@@ -9,9 +9,11 @@ use pyo3::{exceptions::PyValueError, intern, prelude::*, types::PyTuple};
 use simulator::{
     Error,
     agent_view::{AgentStep, AgentView},
+    generic_agent::GenericAgent,
     kernel::Vector,
     operational_models::{
-        CustomModelState, Model, OperationalModel, OperationalModelState, OperationalModelType,
+        AgentState, CustomModelState, ModelState, OperationalModel, OperationalModelState,
+        OperationalModelType,
     },
     simulation::Simulation,
 };
@@ -57,31 +59,34 @@ struct PythonModel {
     simulation: SimulationLink,
 }
 
-impl Model for PythonModel {
-    type State = CustomModelState;
+// Not a `Model`, which can always be cloned: a copy needs to know the simulation it belongs to.
+impl OperationalModel for PythonModel {
+    fn model_type(&self) -> OperationalModelType {
+        OperationalModelType::CustomModel
+    }
 
     fn compute_next_state(
         &self,
-        current: &CustomModelState,
-        next: &mut CustomModelState,
-        step: &AgentStep<'_, CustomModelState>,
+        current: &OperationalModelState,
+        next: &mut OperationalModelState,
+        step: &AgentStep<'_>,
     ) -> simulator::Result<Vector> {
-        let current = current.get::<PythonState>()?;
+        let current = CustomModelState::of(current)?.get::<PythonState>()?;
         let callback = Callback::new(self.simulation.get(), step.agent().clone(), step.dt);
         let (state, movement) = Python::attach(|py| {
             compute_next_state(self.model.bind(py), current, PyAgentView::new(&callback))
         })
         .map_err(from_exception)?;
-        next.set(state)?;
+        *next = CustomModelState::new(state).into();
         Ok(movement)
     }
 
     fn check_model_constraint(
         &self,
-        state: &CustomModelState,
-        view: &AgentView<'_, CustomModelState>,
+        agent: &GenericAgent,
+        view: &AgentView<'_>,
     ) -> simulator::Result<()> {
-        let state = state.get::<PythonState>()?;
+        let state = CustomModelState::of(&agent.state)?.get::<PythonState>()?;
         let callback = Callback::new(self.simulation.get(), view.agent().clone(), f64::NAN);
         let _end = callback.end_on_exit();
         Python::attach(|py| {
@@ -93,7 +98,8 @@ impl Model for PythonModel {
         .map_err(from_exception)
     }
 
-    fn seed_agent_state(&mut self, state: &mut CustomModelState) -> simulator::Result<()> {
+    fn seed_agent_state(&mut self, state: &mut OperationalModelState) -> simulator::Result<()> {
+        let state = CustomModelState::of_mut(state)?;
         let seeded = Python::attach(|py| {
             seed_agent_state(self.model.bind(py), state.get::<PythonState>()?)
                 .map_err(from_exception)
