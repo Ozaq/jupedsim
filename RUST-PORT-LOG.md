@@ -63,3 +63,5 @@ Bugs or oddities in the original, reproduced on purpose unless stated otherwise.
 ### 2026-12-13
 - Read the September feasibility study, the core, the CGAL-dependent code and the bindings.
 - Created this worktree and a detached reference worktree `rust-port-cpp-ref` of the same commit.
+- Reference build passes its own suite: 1407 Python tests (70 `slow` ones deselected by default),
+  74 `floorfield` tests, and the GTest suite. This is the bar for the Rust build.
