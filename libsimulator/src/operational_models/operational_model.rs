@@ -100,11 +100,6 @@ pub(super) fn validate_limited_overlap<S: AgentState>(
 /// The simulation runs its models as [`OperationalModel`]s, which every `Model` is.
 ///
 /// `Sync`, as a simulation may be shared by several threads.
-#[diagnostic::on_unimplemented(
-    message = "`{Self}` is not an operational model",
-    note = "implement the trait `Model` for it, see \"How to add an operational model\" in \
-            CONTRIBUTING.md"
-)]
 pub trait Model: Send + Sync {
     /// What the model knows about an agent.
     type State: ModelState;

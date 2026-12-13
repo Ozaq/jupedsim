@@ -172,7 +172,7 @@ pub fn write_state(state: &OperationalModelState, line: &mut String) {
         OperationalModelState::MotivationCollisionFreeSpeed(state) => state.write(line),
         OperationalModelState::AnticipationVelocityModel(state) => state.write(line),
         OperationalModelState::WarpDriver(state) => state.write(line),
-        OperationalModelState::CustomModel(_) => panic!("no custom model is compared"),
+        _ => panic!("there are no results to compare {state} with"),
     }
 }
 

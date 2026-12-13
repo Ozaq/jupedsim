@@ -165,14 +165,17 @@ impl<'a> AgentView<'a> {
     }
 }
 
-impl<'a, S: AgentState> AgentView<'a, S> {
+impl<'a, S> AgentView<'a, S> {
     /// The agent this is the view of. Models only need it to name the agent in messages.
     pub fn agent(&self) -> &'a GenericAgent {
         self.agent
     }
 
     /// All agents within `radius`, excluding this agent.
-    pub fn other_agents_in_range(&self, radius: f64) -> Result<Vec<NeighborView<'a, S>>> {
+    pub fn other_agents_in_range(&self, radius: f64) -> Result<Vec<NeighborView<'a, S>>>
+    where
+        S: AgentState,
+    {
         self.other_agents_in_range_if(radius, |_| Ok(true))
     }
 
@@ -184,7 +187,10 @@ impl<'a, S: AgentState> AgentView<'a, S> {
         &self,
         radius: f64,
         mut filter: impl FnMut(&NeighborView<'_>) -> Result<bool>,
-    ) -> Result<Vec<NeighborView<'a, S>>> {
+    ) -> Result<Vec<NeighborView<'a, S>>>
+    where
+        S: AgentState,
+    {
         let here = self.agent.location;
         // Growing step by step from empty took a sixth of the time of a model in a dense crowd.
         let mut neighbors = Vec::with_capacity(64);
@@ -342,7 +348,7 @@ impl<'a, S: AgentState> AgentView<'a, S> {
     }
 
     /// The same view, but for a model whose agents have states of type `T`.
-    pub fn with_state_type<T: AgentState>(&self) -> AgentView<'a, T> {
+    pub fn with_state_type<T>(&self) -> AgentView<'a, T> {
         AgentView {
             world: self.world,
             agent: self.agent,
@@ -368,7 +374,7 @@ impl<'a> AgentStep<'a> {
     }
 }
 
-impl<'a, S: AgentState> AgentStep<'a, S> {
+impl<'a, S> AgentStep<'a, S> {
     /// Unit vector along the route to the final target. Zero when the agent has already reached
     /// it.
     pub fn route_orientation(&self) -> Vector {
@@ -390,7 +396,7 @@ impl<'a, S: AgentState> AgentStep<'a, S> {
     }
 
     /// The same step, but for a model whose agents have states of type `T`.
-    pub fn with_state_type<T: AgentState>(&self) -> AgentStep<'a, T> {
+    pub fn with_state_type<T>(&self) -> AgentStep<'a, T> {
         AgentStep {
             view: self.view.with_state_type(),
             dt: self.dt,

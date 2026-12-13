@@ -84,7 +84,7 @@ pub trait AgentState: Clone {
     note = "declare it with `model_state!` and add its model to the table in \
             libsimulator/src/operational_models/operational_model_state.rs"
 )]
-pub trait ModelState: AgentState + Into<OperationalModelState> {
+pub trait ModelState: AgentState {
     const MODEL_TYPE: OperationalModelType;
 
     /// [`AgentState::of`], to change the state.
