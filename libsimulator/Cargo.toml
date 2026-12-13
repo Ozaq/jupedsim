@@ -25,6 +25,10 @@ path = "tests/model_vectors.rs"
 name = "geometry_vectors"
 path = "tests/geometry_vectors.rs"
 
+[[test]]
+name = "simulation_vectors"
+path = "tests/simulation_vectors.rs"
+
 [lints]
 workspace = true
 
