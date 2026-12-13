@@ -5,8 +5,8 @@ from mypy import stubtest
 
 MODULE = "jupedsim.pyjupedsim"
 
-# Every bound class has metaclass pybind11_builtins.pybind11_type, which the
-# stubs do not declare.
+# Every bound class is a disjoint base at runtime (a native class with its own
+# layout), which the stubs do not mark with @disjoint_base.
 CLASSES = [
     "AgentStep",
     "AgentView",

@@ -19,7 +19,7 @@ numbers the article quotes and writes
 The Xu runs take about half an hour on ten cores; their results are kept in
 xu_sweep.csv next to this script and reused unless --sweep is given.
 jupedsim is not on PyPI in this version; put a build on the path, e.g.
-    PYTHONPATH=build/stage uv run jupedsim.org/www/articles/collision-free-speed-model-defaults/make_figures.py
+    PYTHONPATH=python_modules/jupedsim uv run jupedsim.org/www/articles/collision-free-speed-model-defaults/make_figures.py
 """
 
 import csv
