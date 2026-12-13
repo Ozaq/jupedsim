@@ -3,6 +3,8 @@
 
 #include "cgal-glue/src/surface.rs.h"
 
+#include <CGAL/boost/graph/helpers.h>
+
 #include <iterator>
 #include <stdexcept>
 #include <utility>
@@ -36,21 +38,30 @@ std::uint32_t SurfaceBuilder::add_vertex(Point3 point)
     return _mesh.add_vertex(Epick::Point_3{point.x, point.y, point.z}).idx();
 }
 
-std::uint32_t SurfaceBuilder::add_face(std::uint32_t v0, std::uint32_t v1, std::uint32_t v2)
+std::uint32_t SurfaceBuilder::add_face(rust::Slice<const std::uint32_t> vertices)
 {
-    for(const auto v : {v0, v1, v2}) {
+    if(vertices.size() < 3) {
+        throw std::invalid_argument("A face needs at least 3 vertices.");
+    }
+    std::vector<Mesh::Vertex_index> corners{};
+    corners.reserve(vertices.size());
+    for(const auto v : vertices) {
         if(v >= _mesh.number_of_vertices()) {
             throw std::out_of_range("Unknown vertex of a face.");
         }
+        corners.emplace_back(v);
     }
-    using Vertex = Mesh::Vertex_index;
-    return _mesh.add_face(Vertex{v0}, Vertex{v1}, Vertex{v2}).idx();
+    return _mesh.add_face(corners).idx();
 }
 
 Surface::Surface(Mesh mesh) : _mesh(std::move(mesh))
 {
     // Compact indices: the tables run through all elements.
     _mesh.collect_garbage();
+    // The halfedge tables and the tree rely on it.
+    if(!CGAL::is_triangle_mesh(_mesh)) {
+        throw std::invalid_argument("The mesh has faces that are not triangles.");
+    }
     _aabb_tree.insert(_mesh.faces().begin(), _mesh.faces().end(), _mesh);
     // Not on the first query, which may come from several threads.
     _aabb_tree.build();

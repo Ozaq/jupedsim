@@ -6,7 +6,7 @@ use cxx::{SharedPtr, UniquePtr};
 use crate::Result;
 
 #[cxx::bridge(namespace = "jupedsim::cgal_glue")]
-mod ffi {
+pub(crate) mod ffi {
     /// A point in space.
     #[derive(Clone, Copy, Debug, PartialEq)]
     struct Point3 {
@@ -51,7 +51,7 @@ mod ffi {
         type SurfaceBuilder;
         fn new_surface_builder() -> UniquePtr<SurfaceBuilder>;
         fn add_vertex(self: Pin<&mut SurfaceBuilder>, point: Point3) -> Result<u32>;
-        fn add_face(self: Pin<&mut SurfaceBuilder>, v0: u32, v1: u32, v2: u32) -> Result<u32>;
+        fn add_face(self: Pin<&mut SurfaceBuilder>, vertices: &[u32]) -> Result<u32>;
         fn build(builder: UniquePtr<SurfaceBuilder>) -> Result<SharedPtr<Surface>>;
 
         type Surface;
@@ -77,10 +77,10 @@ unsafe impl Send for ffi::Surface {}
 // SAFETY: see `Send`.
 unsafe impl Sync for ffi::Surface {}
 
-/// Assembles a [`Surface`] one triangle at a time.
+/// Assembles a [`Surface`] one face at a time.
 ///
 /// Indices are given out in ascending order, starting from 0.
-pub struct SurfaceBuilder(UniquePtr<ffi::SurfaceBuilder>);
+pub struct SurfaceBuilder(pub(crate) UniquePtr<ffi::SurfaceBuilder>);
 
 impl SurfaceBuilder {
     pub fn new() -> Self {
@@ -100,11 +100,19 @@ impl SurfaceBuilder {
     ///
     /// Fails for an unknown vertex.
     pub fn add_face(&mut self, vertices: [u32; 3]) -> Result<Option<u32>> {
-        let [v0, v1, v2] = vertices;
-        let face = self.0.pin_mut().add_face(v0, v1, v2)?;
+        self.add_polygon(&vertices)
+    }
+
+    /// Like [`Self::add_face`], for a face with any number of corners. Fails for less than three.
+    ///
+    /// Faces with more than three have to be split before building, see
+    /// [`triangulate_faces`](crate::mesh_processing::triangulate_faces).
+    pub fn add_polygon(&mut self, vertices: &[u32]) -> Result<Option<u32>> {
+        let face = self.0.pin_mut().add_face(vertices)?;
         Ok((face != NONE).then_some(face))
     }
 
+    /// Fails if there is a face that is not a triangle.
     pub fn build(self) -> Result<Surface> {
         Ok(Surface(ffi::build(self.0)?))
     }
@@ -119,7 +127,7 @@ impl Default for SurfaceBuilder {
 /// A triangle mesh (`CGAL::Surface_mesh`) with an AABB tree over its faces. Immutable; clones share
 /// the mesh.
 #[derive(Clone)]
-pub struct Surface(SharedPtr<ffi::Surface>);
+pub struct Surface(pub(crate) SharedPtr<ffi::Surface>);
 
 impl Surface {
     /// The mesh as flat tables.
