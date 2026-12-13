@@ -16,8 +16,8 @@ Goals
   compiled by Cargo. Wheels are built by maturin.
 - Same module structure and names as the C++, Rust idioms inside (enums, `Result`, ownership).
 
-Non-goals: new features, parallelism, API changes, fixing C++ bugs (reproduce and log them),
-website / V+V / wheel CI workflows.
+Non-goals: new features, API changes, fixing C++ bugs (reproduce and log them), website / V+V /
+wheel CI workflows. Parallel stepping came after the port, see "Threads".
 
 ## Reference
 
@@ -101,6 +101,7 @@ Compile flags for the glue: C++20, `-ffp-contract=off`, `-frounding-math` (GCC),
 - `trait NeighborStateMapper { fn map_to_current_state(&self, &OperationalModelState)
   -> Result<OperationalModelState> }`. `NeighborView::state` is borrowed or
   owned.
+- `Workers`: the threads that help with a step, see "Threads".
 - `AgentView<'a, S>` / `AgentStep<'a, S>`: borrow world, agent and the mapper. `S` is the type the
   states of neighbors have, by default `OperationalModelState`, i.e. any. The states are
   checked when neighbors are collected, and only of those the filter accepts. A neighbor of another
@@ -116,6 +117,41 @@ mutating ones raise `"{} is not allowed while {} is running"`. So `Simulation`'s
 shared borrows are held; the next generation of agents is moved out of its cell. No `unsafe` for
 this. In PyO3 the class is frozen, never borrowed mutably. Anything C++ allowed during a callback
 that this makes an error is a deviation and goes in the log.
+
+## Threads
+
+**Workers.** `Simulation(worker_count=n)` lets up to `n` threads help the one that calls `iterate()`
+with the operational step. Nothing else is parallel. Results do not depend on `n`, bit for bit:
+
+- An agent is computed from the current generation, which nobody changes meanwhile, and writes only to
+  its own place in the next one. Every agent has its own random numbers.
+- The calling thread starts alone, estimates the work from the first agents, and asks for as many
+  workers as have at least 30 us to take off it. So small crowds are stepped as without workers, and
+  there is no list of which model is slow.
+- The agents are divided into 16 parts per thread. Threads take the next part when they are done with
+  one. Parts are taken in order, so when one fails, all parts before it are computed.
+- What agents log is kept by part. The calling thread hands it to the callbacks afterwards, part by
+  part, up to the first agent that failed or panicked, and fails like that one.
+- `Model::supports_parallel_step` is false for models written in Python, also if they delegate to a
+  built-in one. So neighbor mappers never run on a worker.
+- The threads (rayon) are shared by all simulations with the same `n`, start when first needed and
+  end with the last of these simulations. Nobody joins them, so a simulation can be dropped
+  anywhere.
+- After a fork of the process the threads are gone; `process_was_forked` (from
+  `os.register_at_fork`) lets the child start its own.
+
+**Python threads.** The core never waits: a thread that uses a simulation in use gets an error. Long
+calls release the GIL: `iterate()` unless it takes less than 100 us or the model is written in Python,
+`travel_times()`, building a geometry, creating a simulation. Every simulation (and geometry builder)
+has a lock of its own in the bindings, `Turns`, which does for it what the GIL did:
+
+- Whoever calls into the simulator holds it. It is given in the order of arrival.
+- It is given back while code of users runs, i.e. callbacks, models, mappers, `__del__` of states, and
+  taken again afterwards. All such code runs in `run_python`.
+- Nobody waits for it with the GIL, and nobody holds two.
+
+So there is no cycle to wait in, and whatever threads could or could not do from within a callback
+when the GIL was held stays the same: reading works, changing is an error, joining them is safe.
 
 ## Floating point
 

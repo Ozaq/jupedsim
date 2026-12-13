@@ -1750,6 +1750,7 @@ class _Simulation:
         geometry: Geometry,
         dt: typing.SupportsFloat | typing.SupportsIndex,
         floorfield_options: FloorfieldOptions,
+        worker_count: typing.SupportsInt | typing.SupportsIndex,
     ) -> typing.Self: ...
     def add_agent(
         self,
@@ -1921,6 +1922,7 @@ class _Simulation:
     def travel_times(
         self, target_id: typing.SupportsInt | typing.SupportsIndex
     ) -> dict[int, TravelTimeGrid]: ...
+    def worker_count(self) -> int: ...
 
 class BoundaryIndex:
     def query(

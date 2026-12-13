@@ -88,6 +88,7 @@ class Simulation:
         floorfield_options: FloorfieldOptions | None = None,
         trajectory_writer: TrajectoryWriter | None = None,
         timer_log_level: int = 1,
+        worker_count: int = 0,
     ) -> None:
         """Creates a Simulation.
 
@@ -120,6 +121,20 @@ class Simulation:
                 provides :class:`~jupedsim.Hdf5TrajectoryWriter`, which writes HDF5 files. If
                 you want other formats such as CSV you need to provide your own custom
                 implementation.
+            worker_count: How many threads help the one that calls :meth:`iterate` to move
+                the agents. ``0`` leaves all work to the calling thread. The results are
+                the same for every number, bit for bit.
+
+                This pays off for one simulation with a hundred agents or more: ``3`` or
+                ``4`` are a good start. Steps that are too small are not divided.
+                Leave it at ``0`` if you run several simulations at once, e.g. a parameter
+                sweep with one process per processor core: they would only compete for the
+                cores. A :class:`~jupedsim.CustomOperationalModel` is always called on the
+                thread of :meth:`iterate`, one agent after the other.
+
+        Raises:
+            TypeError: if ``worker_count`` is not an integer, or negative.
+            ValueError: if ``worker_count`` is larger than 1024.
         """
         if isinstance(model, OperationalModel):
             the_model = model
@@ -141,6 +156,7 @@ class Simulation:
             geometry=geometry,
             dt=dt,
             floorfield_options=floorfield_options,
+            worker_count=worker_count,
         )
         self._timer = Timer(self._obj, timer_log_level=timer_log_level)
         self._target_descriptions: dict[int, Waypoint | Exit] = {}
@@ -898,6 +914,11 @@ class Simulation:
     def geometry(self) -> Geometry:
         """The geometry of the simulation."""
         return self._obj.get_geometry()
+
+    @property
+    def worker_count(self) -> int:
+        """How many threads help the one that calls :meth:`iterate`."""
+        return self._obj.worker_count()
 
     @property
     def timer(self) -> Timer:

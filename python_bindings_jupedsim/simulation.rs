@@ -180,12 +180,13 @@ impl PySimulation {
     /// The model is moved out of its Python object into the simulation, which must not be used
     /// afterwards. The geometry is shared: it can be used for further simulations or routing engines.
     #[new]
-    #[pyo3(signature = (*, model, geometry, dt, floorfield_options))]
+    #[pyo3(signature = (*, model, geometry, dt, floorfield_options, worker_count))]
     fn new(
         model: Option<&Bound<'_, PyOperationalModel>>,
         geometry: Option<Bound<'_, PyGeometry>>,
         dt: Arg<f64>,
         floorfield_options: &PyFloorfieldOptions,
+        worker_count: Arg<usize>,
         py: Python<'_>,
     ) -> PyResult<Self> {
         let model = model.ok_or_else(|| PyValueError::new_err("model must not be None"))?;
@@ -197,7 +198,7 @@ impl PySimulation {
         let on = geometry.get().0.clone();
         let has_python_model = model.model_type() == OperationalModelType::CustomModel;
         let simulation = SharedSimulation::new(call_detached(py, || {
-            Simulation::new(model, on, dt.0, options)
+            Simulation::new(model, on, dt.0, options)?.with_worker_count(worker_count.0)
         })?);
         link.set(&simulation);
         Ok(Self {
@@ -393,6 +394,10 @@ impl PySimulation {
         } else {
             self.simulation.call_detached(py, iterate)
         }
+    }
+
+    fn worker_count(&self) -> PyResult<usize> {
+        self.simulation.call(Simulation::worker_count)
     }
 
     fn close(&self) -> PyResult<()> {
