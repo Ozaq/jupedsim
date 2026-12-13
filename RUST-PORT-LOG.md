@@ -19,7 +19,7 @@ except for one list of pybind11 exceptions in `test_stubs.py`.
 | Own tests of the core, lines | 7,800 | 11,000 |
 | Build from scratch on this Mac | 2:03 min with tests | about 0:55 min |
 | Wheels per system | 3 | 1 (abi3, 2.3 MB) |
-| 1000 agents, 200 steps, built-in models | 1 | 0.68 (warp driver) to 0.84 of the time |
+| 1000 agents, built-in models, cycles per step | 1 | 0.66 (centrifugal force) to 0.76 (motivation) |
 
 In favour: same structure as before, no `unsafe` outside the glue, crashes and hangs of the C++ are
 errors now, one build command, behaviour that does not depend on the compiler (the last bits of the
@@ -281,3 +281,26 @@ local branch `fix-gaps-in-long-walls`, based on `upstream/master`; with it, V7 i
 - Benchmark repeated by the main session: seven alternating runs, 1000 agents in a hall with nine pillars,
   200 steps. Median time Rust / C++: collision free speed 0.81, Tordeux 0.82, motivation 0.84,
   anticipation 0.81, social force 0.83, centrifugal force 0.73, warp driver 0.68. Set-up 0.94 to 0.99.
+
+### Performance, parts that were slower than the C++
+Whole simulations had been faster, but parts were not. Measured with instructions and cycles
+(`/usr/bin/time -l`), since the machine was busy. Built for this: a benchmark of the models on real
+geometry, 400 agents 0.6 m apart. The one of the first day used a stand-in geometry for the Rust.
+
+- **Models alone: 22 to 26 % slower** (centrifugal force 10 %, warp driver 19 % faster). One cause:
+  `other_agents_in_range_if` grew its `Vec` from empty, and on macOS `realloc` costs more than what the
+  C++ does. With room for 64 neighbors at once the models need 0.99 to 1.06 of the cycles of the C++,
+  0.8 in a crowd half as dense. Inlining `clearance` was tried as well and changed nothing.
+  The C++ does not reserve either and might gain from it, too (not tried).
+- Whole simulations, 1000 agents, cycles per step, Rust / C++ before and after: collision free speed 0.83,
+  0.72; Tordeux 0.82, 0.72; motivation 0.85, 0.76; anticipation 0.81, 0.70; social force 0.83, 0.74;
+  centrifugal force 0.73, 0.66; warp driver 0.69, 0.67.
+- **`TravelTimeGrid.directions`**: 73 to 58 us for 305 x 305 cells (C++ 45). What is left is mostly the zeroing of
+  the array (not measured), which only `unsafe` could avoid. The other attributes are level.
+- **`walls_in_range`: 11 % slower, not changed.** Built-in models only call it when an agent is added. Over 40 % of
+  its time goes, in both versions, into looking up unwind tables for exceptions: CGAL throws 1.3 times per query when
+  interval arithmetic cannot decide, mostly on walls parallel to an axis, and then computes exactly.
+  This part costs more in the Rust build and explains nearly all of the difference. Avoiding it would mean to patch or replace
+  CGAL's visibility, for both versions. The share may be smaller on Linux, which looks these tables up differently
+  (not measured).
+- Checked after the changes: 538 Rust tests, 1437 Python tests, golden scenarios identical.
