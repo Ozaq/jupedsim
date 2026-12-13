@@ -1,0 +1,130 @@
+# Rust port: design
+
+Binding for everyone working on the port. Decisions made along the way and their evidence are in
+`RUST-PORT-LOG.md`.
+
+## Intent
+
+An experiment answering two questions: could Rust replace the C++ core, and can an agent do such a
+port on its own? So: completeness, traceable evidence, and an honest list of gaps.
+
+Goals
+- `libsimulator` and the bindings in Rust (PyO3); the Python package `jupedsim` and its tests stay
+  as they are.
+- Trajectories **bit-identical** to the C++ build of the same commit on the same machine.
+- End state: no C++ core, no pybind11, no CMake core build. Only the CGAL glue stays C++,
+  compiled by Cargo. Wheels are built by maturin.
+- Same module structure and names as the C++, Rust idioms inside (enums, `Result`, ownership).
+
+Non-goals: new features, parallelism, API changes, fixing C++ bugs (reproduce and log them),
+website / V+V / wheel CI workflows.
+
+## Reference
+
+- `../rust-port-cpp-ref`: untouched C++ checkout of the base commit; **read only**.
+- `../rust-port-cpp-ref-build`: its build, with `stage/` and `.venv/`.
+- `../rust-port-build`: venv and stage for the Rust build.
+
+## Crates
+
+| Crate (dir) | Contents |
+|---|---|
+| `cgal-glue` (`libcgal/`) | `cxx` bridge + C++ over CGAL. The only C++ left. No JuPedSim policy beyond what needs exact constructions. |
+| `floorfield` (`libfloorfield/`) | existing crate; the `cxx` bridge goes, it becomes a plain Rust API |
+| `simulator` (`libsimulator/`) | the core; `src/foo.rs` next to the `src/foo.cpp` it replaces until the C++ is deleted |
+| `pyjupedsim` (`python_bindings_jupedsim/`) | PyO3 `cdylib`, module `jupedsim.pyjupedsim` |
+
+One workspace `Cargo.toml` at the root, `edition = "2024"`, `Cargo.lock` committed.
+
+## Where the line to CGAL runs
+
+Rule: **anything that constructs points exactly (EPECK), or runs a CGAL algorithm, stays in CGAL,
+verbatim, behind one coarse call. Everything else is Rust.** Verbatim matters: `to_double` of a lazy
+exact number depends on its evaluation history, so rearranged code can round differently.
+
+Glue (`cgal-glue`), all plain data across the bridge except one opaque mesh handle:
+- `Surface` (opaque): `Surface_mesh` + AABB tree, built from vertices/triangles; exports halfedge
+  tables; `first_hit_below`, `faces_on_vertical_line`; face normals; self intersections;
+  connected components; face insertion that reports a rejected face; reading mesh files.
+- `ShortestPathTree` (opaque): sequence tree for one target; returns the traced simplices and
+  evaluates a point on an edge. What to do with them (wall clearance) is Rust.
+- exact polygon work: ring simplicity, winding, validity with holes, oriented side of two polygons,
+  clipping an area, constrained triangulation, edge clearance (`box_intersection_d`).
+- `visible_wall_parts`: the window recursion of `PortalBoundaryIndex` (EPECK arrangement and
+  visibility). Collecting candidates and assembling the answer is Rust.
+
+Rust side:
+- `SurfaceMesh`: flat halfedge tables (points; per halfedge target, next, opposite, face; per face
+  and per vertex one halfedge), same indices and same circulation order as CGAL. The straight walk,
+  region split, region graph etc. run on these.
+- Exact predicates (`orientation`, `do_intersect`, `coplanar`) use the `robust` crate. CGAL's EPICK
+  predicates are exact too, so the signs agree. `do_intersect` follows CGAL's case analysis so that
+  degenerate segments behave the same.
+- Inexact constructions copy CGAL's formulas including operation order (read the vendored header).
+
+Compile flags for the glue: C++20, `-ffp-contract=off`, `-frounding-math` (GCC), `NDEBUG`,
+`CGAL_DISABLE_GMP`; MSVC `/fp:strict /fp:except- /bigobj /EHsc`. Same defines as the reference's
+`compile_commands.json`.
+
+## Core types
+
+- `Error`: `Simulation | NotFound | InvalidValue | InvalidType | Internal` (each a `String`),
+  `WrongStateType` (C++ `bad_variant_access`), `External(Box<dyn std::error::Error + Send + Sync>)`
+  (carries a Python exception through the core unchanged). Message texts are identical to the C++.
+- Doubles in messages: `fmt` prints the shortest round trip, with an exponent for exponents < -4 or
+  >= 16 (`1e-05`, `1e+20`), `inf`, `nan`. Rust's `Display` differs; use `FmtDouble`.
+- `Vector`, `Point`: `Copy` structs of two `f64`, distinct types as in C++.
+- Ids: `AgentId`, `StageId`, `RouteId`, newtypes over `u64` from `unique_id!`, each with its own
+  process-wide counter starting at 1; 0 is invalid.
+- `Location`: `Copy`, `{geometry_id, xy, region, face, z}`. No pointer: methods that need the
+  geometry take `&Geometry`. `geometry_id` comes from a process-wide counter (`belongs_to`).
+- `Geometry`: immutable, shared as `Arc<Geometry>`.
+- `Destination`: a `Copy` id; its methods take the routing engine.
+- Agents: `Vec<GenericAgent>`. The neighborhood grid stores **indices** into it, in the order the
+  C++ stores pointers, so neighbor order is identical.
+- `OperationalModelState`: enum, variants in C++ order. Accessors return `Error::WrongStateType`.
+  `Custom(CustomModelState)` holds `Arc<dyn CustomState>` (`Any + Display + Send + Sync`).
+- `trait OperationalModel: Send { model_type, compute_next_state(&self, current, next: &mut, step)
+  -> Result<Vector>, check_model_constraint -> Result<()>, seed_agent_state(&mut self, state)
+  -> Result<()> }`.
+- `trait NeighborStateMapper { fn map_to_current_state(&self, &OperationalModelState)
+  -> Result<OperationalModelState> }`. `NeighborView::state` is a `Cow`.
+- `AgentView<'a>` / `AgentStep<'a>`: borrow world, agent and the mapper. `other_agents_in_range`
+  returns a `Result` because a mapper may fail.
+
+## Re-entrancy
+
+A Python model runs inside `iterate()` and may call reading entry points of the same simulation;
+mutating ones raise `"{} is not allowed while {} is running"`. So `Simulation`'s methods take
+`&self` and its parts live in `RefCell`s, borrowed for as short as possible. While models run, only
+shared borrows are held; the next generation of agents is moved out of its cell. No `unsafe` for
+this. In PyO3 the class is frozen, never borrowed mutably. Anything C++ allowed during a callback
+that this makes an error is a deviation and goes in the log.
+
+## Floating point
+
+Same operations in the same order. No `mul_add`, no "equivalent" rewrites, `powi`/`powf`/`hypot`
+only where the C++ calls the matching libm function. `std::min/max/clamp` differ from `f64::min`
+for NaN and -0.0: translate as comparisons (`if b < a {b} else {a}`). `fmod` is `%`. `boost`
+random distributions and xoshiro128++ are ported by hand.
+
+## Tracing
+
+The Perfetto SDK (11 MB of C++) is replaced by a small Rust writer of the Perfetto protobuf format:
+same categories, slice names and API.
+
+## Type stubs
+
+`pyjupedsim.pyi` is checked in, starting from what pybind11-stubgen made of the reference build.
+`test_stubs.py` (mypy stubtest) checks it against the module.
+
+## Verification
+
+1. GTest suites ported to Rust tests, one file per C++ file, same test names in snake_case.
+   Tests of C++-only mechanics are listed in the log, not silently dropped.
+2. The Python test suite, unmodified.
+3. `scripts/rust_port/golden.py`: scenarios covering every model, stairs, obstacles, routes,
+   steering, speed fields, custom models; records the bits of every agent every step from both
+   builds and compares them.
+4. Randomized differential tests through the Python API (geometries, queries, error texts).
+5. Review by agents that did not write the code.
