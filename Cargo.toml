@@ -17,6 +17,23 @@ unused_must_use = "deny"
 suboptimal_flops = "allow"
 too_many_arguments = "allow"
 undocumented_unsafe_blocks = "warn"
+# Unfinished code, debugging aids and a process that ends on its own do not belong in a library.
+# Tests may use them, see clippy.toml.
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
+exit = "warn"
+# Messages go through the logger.
+print_stdout = "warn"
+print_stderr = "warn"
+# Cutting a string off a character boundary panics.
+string_slice = "warn"
+get_unwrap = "warn"
+mem_forget = "warn"
+# `as` where `From` says that nothing is lost, so that a later change of a type is noticed.
+cast_lossless = "warn"
+# `unwrap_used` is warned about in the libraries, not here: the helpers of integration tests would
+# trip over it, which clippy.toml cannot excuse.
 # Constants are written as in the C++, and a negated comparison treats NaN like the C++.
 excessive_precision = "allow"
 neg_cmp_op_on_partial_ord = "allow"

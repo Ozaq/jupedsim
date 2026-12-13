@@ -14,6 +14,7 @@
 //! - Every call into the simulator that can fail goes through [`errors::call`].
 //! - There is no `unsafe`.
 #![forbid(unsafe_code)]
+#![warn(clippy::unwrap_used)]
 // The documentation comments are the docstrings, which are written for Sphinx.
 #![allow(clippy::doc_lazy_continuation, clippy::doc_overindented_list_items)]
 

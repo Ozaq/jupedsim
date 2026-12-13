@@ -8,6 +8,8 @@
 //! C++ lies next to it in a `.hpp` and a `.cpp` of the same name. Plain data crosses the bridge,
 //! except for opaque handles such as [`Surface`].
 
+#![warn(clippy::unwrap_used)]
+
 pub mod edge_clearance;
 pub mod mesh_processing;
 pub mod polygon;
