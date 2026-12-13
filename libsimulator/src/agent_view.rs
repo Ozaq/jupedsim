@@ -173,7 +173,8 @@ impl<'a> AgentView<'a> {
         mut filter: impl FnMut(&NeighborView<'a>) -> Result<bool>,
     ) -> Result<Vec<NeighborView<'a>>> {
         let here = self.agent.location;
-        let mut neighbors = Vec::new();
+        // Growing step by step from empty took a sixth of the time of a model in a dense crowd.
+        let mut neighbors = Vec::with_capacity(64);
         // The grid searches by (x, y). Only filters out the asking agent itself plus applies a
         // quick z-filter - whether agents are "too far" away in z.
         self.world
