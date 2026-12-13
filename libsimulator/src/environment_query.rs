@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
+use crate::{
+    error::Result,
+    generic_agent::GenericAgent,
+    geometry::{Geometry, Location, Walk},
+    kernel::{Point, Vector},
+    line_segment::LineSegment,
+    neighborhood_search::NeighborhoodSearch,
+};
+
+/// The geometry and the agents on it, as the models ask for them.
+#[derive(Clone, Copy, Debug)]
+pub struct EnvironmentQuery<'a> {
+    geometry: &'a Geometry,
+    neighborhood_search: &'a NeighborhoodSearch,
+    agents: &'a [GenericAgent],
+}
+
+impl<'a> EnvironmentQuery<'a> {
+    /// `neighborhood_search` has to be built from `agents`.
+    pub fn new(
+        geometry: &'a Geometry,
+        neighborhood_search: &'a NeighborhoodSearch,
+        agents: &'a [GenericAgent],
+    ) -> Self {
+        Self {
+            geometry,
+            neighborhood_search,
+            agents,
+        }
+    }
+
+    /// All agents within `radius` of `from`.
+    /// Note: No z filtering is applied.
+    pub fn agents_in_range(
+        &self,
+        from: Point,
+        radius: f64,
+    ) -> impl Iterator<Item = &'a GenericAgent> + use<'a> {
+        self.neighborhood_search.in_range(self.agents, from, radius)
+    }
+
+    /// Whether the straight horizontal step `direction` from `who` is free of geometry.
+    pub fn no_geometry_along(&self, who: &Location, direction: Vector) -> Result<bool> {
+        self.geometry.no_geometry_along(who, direction)
+    }
+
+    /// Whether `who` can see `other`.
+    pub fn no_geometry_between(&self, who: &Location, other: &Location) -> Result<bool> {
+        self.geometry.no_geometry_between(who, other)
+    }
+
+    /// True if no wall or seam lies within `distance` of `who`. May answer false although there is
+    /// none: it relies on a coarse lower bound.
+    pub fn no_geometry_in_range(&self, who: &Location, distance: f64) -> Result<bool> {
+        Ok(self.geometry.clearance(who)? > distance)
+    }
+
+    pub fn line_segments_in_range(
+        &self,
+        who: &Location,
+        distance: f64,
+    ) -> Result<Vec<LineSegment>> {
+        self.geometry.line_segments_in_range(who, distance)
+    }
+
+    pub fn walk_on_surface(&self, who: &Location, direction: Vector) -> Result<Walk> {
+        who.walk_on_surface(self.geometry, direction)
+    }
+
+    pub fn wall_along(&self, who: &Location, direction: Vector) -> Result<Option<LineSegment>> {
+        who.wall_along(self.geometry, direction)
+    }
+}

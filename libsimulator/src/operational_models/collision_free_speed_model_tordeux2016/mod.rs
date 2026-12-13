@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
+mod collision_free_speed_model_tordeux2016;
+mod collision_free_speed_model_tordeux2016_state;
+
+pub use collision_free_speed_model_tordeux2016::CollisionFreeSpeedModelTordeux2016;
+pub use collision_free_speed_model_tordeux2016_state::CollisionFreeSpeedModelTordeux2016State;
