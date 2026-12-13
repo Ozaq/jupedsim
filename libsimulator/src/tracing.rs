@@ -2,23 +2,24 @@
 //! Traces of what the simulator does, in the Perfetto format.
 //!
 //! There is one profiler per process. Recording an event costs next to nothing while it is
-//! disabled: one relaxed atomic load.
+//! disabled: one atomic load.
 //!
-//! The trace is kept in memory and written when it is dumped, as a `perfetto.protos.Trace`
+//! The trace is streamed into a temporary file while the session runs (`jupedsim_trace*.pftrace`
+//! in the temp directory) and moved to its destination when it is dumped. It is a `perfetto.protos.Trace`
 //! (`TracePacket`, `TrackEvent`, `TrackDescriptor`) that Perfetto's trace processor and UI read.
 //! Every thread that records an event gets a track below the process track, events nest as slices.
 
 use std::{
-    borrow::Cow,
     cell::Cell,
-    fs,
+    fs::{self, File},
+    io::{BufWriter, Write},
     marker::PhantomData,
     path::{Path, PathBuf},
     sync::{
         Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Instant,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use crate::log_error;
@@ -63,23 +64,19 @@ thread_local! {
     static LOCAL: Cell<Local> = const { Cell::new(Local { session: 0, thread: 0, depth: 0 }) };
 }
 
-enum Kind {
-    Begin(Category, Cow<'static, str>),
-    End,
-}
-
-struct RawEvent {
-    /// Nanoseconds since [`EPOCH`].
-    timestamp: u64,
-    thread: u32,
-    kind: Kind,
-}
-
 struct Session {
     id: u64,
-    /// Names of the threads that recorded events, by thread index.
-    thread_names: Vec<String>,
-    events: Vec<RawEvent>,
+    /// Number of threads that recorded events; they are numbered in order.
+    thread_count: u32,
+    /// Where the trace is streamed to while the session runs. `None` once writing failed.
+    writer: Option<BufWriter<File>>,
+    temp_path: PathBuf,
+    /// Writing failed at some point: the trace is incomplete and cannot be saved.
+    failed: bool,
+    /// A failure not reported yet; reported once, outside of the lock.
+    unreported_failure: bool,
+    /// Holds one packet at a time.
+    scratch: Vec<u8>,
 }
 
 fn lock_session() -> MutexGuard<'static, Option<Session>> {
@@ -92,14 +89,53 @@ fn now() -> u64 {
     u64::try_from(nanoseconds).unwrap_or(u64::MAX)
 }
 
+fn make_temp_trace_path(id: u64) -> PathBuf {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    std::env::temp_dir().join(format!(
+        "jupedsim_trace{}_{id}_{timestamp}.pftrace",
+        std::process::id()
+    ))
+}
+
 impl Session {
-    fn push(&mut self, thread: u32, kind: Kind) {
-        // The timestamp is taken under the lock, so that events are ordered per thread.
-        self.events.push(RawEvent {
-            timestamp: now(),
-            thread,
-            kind,
-        });
+    fn new(id: u64) -> Self {
+        let temp_path = make_temp_trace_path(id);
+        let (writer, failed) = match File::create(&temp_path) {
+            Ok(file) => (Some(BufWriter::new(file)), false),
+            Err(_) => (None, true),
+        };
+        let mut session = Self {
+            id,
+            thread_count: 0,
+            writer,
+            temp_path,
+            failed,
+            unreported_failure: failed,
+            scratch: Vec::new(),
+        };
+        encode_process_descriptor(&mut session.scratch, track_uuid(id, 0));
+        session.flush_scratch();
+        session
+    }
+
+    /// Writes the packet in the scratch buffer. A failure is remembered, not returned: tracing
+    /// must not disturb the simulation.
+    fn flush_scratch(&mut self) {
+        if let Some(writer) = &mut self.writer
+            && writer.write_all(&self.scratch).is_err()
+        {
+            self.writer = None;
+            self.failed = true;
+            self.unreported_failure = true;
+        }
+        self.scratch.clear();
+    }
+
+    /// The path to report, once, if writing failed since the last call.
+    fn take_failure(&mut self) -> Option<PathBuf> {
+        std::mem::take(&mut self.unreported_failure).then(|| self.temp_path.clone())
     }
 
     /// The state of the calling thread in this session; registers it if it is new to it.
@@ -108,40 +144,83 @@ impl Session {
         if local.session == self.id {
             return local;
         }
-        let thread = u32::try_from(self.thread_names.len()).unwrap_or(u32::MAX);
+        let thread = self.thread_count;
+        self.thread_count += 1;
         let current = std::thread::current();
-        self.thread_names.push(
-            current
-                .name()
-                .map_or_else(|| format!("thread-{thread}"), str::to_owned),
-        );
+        let name = current
+            .name()
+            .map_or_else(|| format!("thread-{thread}"), str::to_owned);
+        encode_thread_descriptor(&mut self.scratch, self.id, thread, &name);
+        self.flush_scratch();
         Local {
             session: self.id,
             thread,
             depth: 0,
         }
     }
+
+    fn record_begin(&mut self, thread: u32, category: Category, name: &str) {
+        // The timestamp is taken under the lock, so that events are ordered per thread.
+        encode_begin(
+            &mut self.scratch,
+            now(),
+            track_uuid(self.id, u64::from(thread) + 1),
+            category,
+            name,
+        );
+        self.flush_scratch();
+    }
+
+    fn record_end(&mut self, thread: u32) {
+        encode_end(
+            &mut self.scratch,
+            now(),
+            track_uuid(self.id, u64::from(thread) + 1),
+        );
+        self.flush_scratch();
+    }
+
+    /// Closes the file; whether everything arrived in it.
+    fn finish(&mut self) -> bool {
+        if let Some(writer) = self.writer.take()
+            && writer.into_inner().is_err()
+        {
+            self.failed = true;
+        }
+        !self.failed
+    }
 }
 
-/// Starts a tracing session that records into memory. Does nothing if tracing is already enabled.
+fn report_failure(path: Option<PathBuf>) {
+    if let Some(path) = path {
+        log_error!("Failed to write Perfetto trace to: {}", path.display());
+    }
+}
+
+/// Starts a tracing session that streams into a temporary file. Does nothing if tracing is
+/// already enabled.
 pub fn enable() {
-    let mut session = lock_session();
-    if session.is_some() {
+    let mut guard = lock_session();
+    if guard.is_some() {
         return;
     }
     EPOCH.get_or_init(Instant::now);
-    *session = Some(Session {
-        id: LAST_SESSION_ID.fetch_add(1, Ordering::Relaxed) + 1,
-        thread_names: Vec::new(),
-        events: Vec::new(),
-    });
+    let mut session = Session::new(LAST_SESSION_ID.fetch_add(1, Ordering::Relaxed) + 1);
+    let failure = session.take_failure();
+    *guard = Some(session);
     ENABLED.store(true, Ordering::Release);
+    drop(guard);
+    report_failure(failure);
 }
 
 /// Ends the tracing session and discards its trace.
 pub fn disable() {
     ENABLED.store(false, Ordering::Release);
-    lock_session().take();
+    let session = lock_session().take();
+    if let Some(mut session) = session {
+        session.finish();
+        let _ = fs::remove_file(&session.temp_path);
+    }
 }
 
 pub fn is_enabled() -> bool {
@@ -154,41 +233,45 @@ pub fn is_enabled() -> bool {
 /// trace to: {filename}".
 pub fn dump_and_reset(filename: &str) {
     ENABLED.store(false, Ordering::Release);
-    let Some(session) = lock_session().take() else {
+    let Some(mut session) = lock_session().take() else {
         return;
     };
+    let complete = session.finish();
+    if filename.is_empty() || !complete {
+        let _ = fs::remove_file(&session.temp_path);
+    }
     if filename.is_empty() {
         return;
     }
-    if write_file(Path::new(filename), &encode(&session)).is_err() {
+    if !complete || move_file(&session.temp_path, Path::new(filename)).is_err() {
         log_error!("Failed to save Perfetto trace to: {filename}");
     }
 }
 
-/// Writes next to the destination first, so that a failure leaves an existing file as it was.
-fn write_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(format!(".{}.tmp", std::process::id()));
-    let temporary = PathBuf::from(temporary);
-    let result = fs::write(&temporary, content).and_then(|()| fs::rename(&temporary, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
+/// Renames, or copies and deletes if that does not work, e.g. across devices. The source is gone
+/// afterwards in any case.
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    let result = fs::rename(from, to).or_else(|_| fs::copy(from, to).map(|_| ()));
+    let _ = fs::remove_file(from);
     result
 }
 
 /// Records the beginning of an event. Returns the session it was recorded in.
-fn begin(category: Category, name: Cow<'static, str>) -> Option<u64> {
+fn begin(category: Category, name: &str) -> Option<u64> {
     if !is_enabled() {
         return None;
     }
     let mut guard = lock_session();
     let session = guard.as_mut()?;
     let mut local = session.local();
-    session.push(local.thread, Kind::Begin(category, name));
+    session.record_begin(local.thread, category, name);
     local.depth += 1;
     LOCAL.set(local);
-    Some(session.id)
+    let id = session.id;
+    let failure = session.take_failure();
+    drop(guard);
+    report_failure(failure);
+    Some(id)
 }
 
 /// Records the end of the last event begun on the calling thread; if `only_session` is given, only
@@ -209,15 +292,18 @@ fn end(only_session: Option<u64>) {
     if local.session != session.id || local.depth == 0 {
         return;
     }
-    session.push(local.thread, Kind::End);
+    session.record_end(local.thread);
     local.depth -= 1;
     LOCAL.set(local);
+    let failure = session.take_failure();
+    drop(guard);
+    report_failure(failure);
 }
 
 /// Begins an event on the calling thread. It lasts until the matching [`end_event`]; events nest.
 pub fn begin_event(category: Category, name: &str) {
     if is_enabled() {
-        begin(category, Cow::Owned(name.to_owned()));
+        begin(category, name);
     }
 }
 
@@ -246,7 +332,7 @@ impl Drop for EventGuard {
 /// An event of the simulator core that lasts until the guard returned goes out of scope.
 pub fn event(name: &'static str) -> EventGuard {
     EventGuard {
-        session: begin(Category::Core, Cow::Borrowed(name)),
+        session: begin(Category::Core, name),
         not_send: PhantomData,
     }
 }
@@ -340,61 +426,95 @@ fn process_name() -> String {
         .unwrap_or_else(|| "jupedsim".to_owned())
 }
 
-fn encode(session: &Session) -> Vec<u8> {
-    let pid = u64::from(std::process::id());
-    // Unique within the trace: the process has index 0, thread `i` has `i + 1`.
-    let track_uuid = |index: u64| session.id << 32 | index;
-    let process_uuid = track_uuid(0);
-    let mut trace = Vec::new();
+/// Unique within the trace: the process has index 0, thread `i` has `i + 1`.
+fn track_uuid(session: u64, index: u64) -> u64 {
+    session << 32 | index
+}
 
-    put_packet(&mut trace, |packet| {
+fn encode_process_descriptor(packet: &mut Vec<u8>, uuid: u64) {
+    put_packet(packet, |packet| {
         put_uint(packet, PACKET_SEQUENCE_FLAGS, SEQ_INCREMENTAL_STATE_CLEARED);
         put_message(packet, PACKET_TRACK_DESCRIPTOR, |descriptor| {
-            put_uint(descriptor, TRACK_DESCRIPTOR_UUID, process_uuid);
+            put_uint(descriptor, TRACK_DESCRIPTOR_UUID, uuid);
             put_message(descriptor, TRACK_DESCRIPTOR_PROCESS, |process| {
-                put_uint(process, PROCESS_PID, pid);
+                put_uint(process, PROCESS_PID, u64::from(std::process::id()));
                 put_string(process, PROCESS_NAME, &process_name());
             });
         });
     });
-    for (index, name) in (1..).zip(&session.thread_names) {
-        put_packet(&mut trace, |packet| {
-            put_message(packet, PACKET_TRACK_DESCRIPTOR, |descriptor| {
-                put_uint(descriptor, TRACK_DESCRIPTOR_UUID, track_uuid(index));
-                put_uint(descriptor, TRACK_DESCRIPTOR_PARENT_UUID, process_uuid);
-                put_message(descriptor, TRACK_DESCRIPTOR_THREAD, |thread| {
-                    put_uint(thread, THREAD_PID, pid);
-                    // There is no portable way to ask for the id the OS gave the thread.
-                    put_uint(thread, THREAD_TID, pid + index);
-                    put_string(thread, THREAD_NAME, name);
-                });
-            });
-        });
-    }
-    for event in &session.events {
-        put_packet(&mut trace, |packet| {
-            put_uint(packet, PACKET_TIMESTAMP, event.timestamp);
-            put_uint(packet, PACKET_SEQUENCE_FLAGS, SEQ_NEEDS_INCREMENTAL_STATE);
-            put_message(packet, PACKET_TRACK_EVENT, |track_event| {
-                let track = track_uuid(u64::from(event.thread) + 1);
-                match &event.kind {
-                    Kind::Begin(category, name) => {
-                        put_uint(track_event, TRACK_EVENT_TYPE, TYPE_SLICE_BEGIN);
-                        put_uint(track_event, TRACK_EVENT_TRACK_UUID, track);
-                        put_string(track_event, TRACK_EVENT_CATEGORIES, category.name());
-                        put_string(track_event, TRACK_EVENT_NAME, name);
-                    }
-                    Kind::End => {
-                        put_uint(track_event, TRACK_EVENT_TYPE, TYPE_SLICE_END);
-                        put_uint(track_event, TRACK_EVENT_TRACK_UUID, track);
-                    }
-                }
-            });
-        });
-    }
-    trace
 }
 
+fn encode_thread_descriptor(packet: &mut Vec<u8>, session: u64, thread: u32, name: &str) {
+    let pid = u64::from(std::process::id());
+    let index = u64::from(thread) + 1;
+    put_packet(packet, |packet| {
+        put_message(packet, PACKET_TRACK_DESCRIPTOR, |descriptor| {
+            put_uint(
+                descriptor,
+                TRACK_DESCRIPTOR_UUID,
+                track_uuid(session, index),
+            );
+            put_uint(
+                descriptor,
+                TRACK_DESCRIPTOR_PARENT_UUID,
+                track_uuid(session, 0),
+            );
+            put_message(descriptor, TRACK_DESCRIPTOR_THREAD, |thread| {
+                put_uint(thread, THREAD_PID, pid);
+                // There is no portable way to ask for the id the OS gave the thread.
+                put_uint(thread, THREAD_TID, pid + index);
+                put_string(thread, THREAD_NAME, name);
+            });
+        });
+    });
+}
+
+fn encode_begin(packet: &mut Vec<u8>, timestamp: u64, track: u64, category: Category, name: &str) {
+    put_packet(packet, |packet| {
+        put_uint(packet, PACKET_TIMESTAMP, timestamp);
+        put_uint(packet, PACKET_SEQUENCE_FLAGS, SEQ_NEEDS_INCREMENTAL_STATE);
+        put_message(packet, PACKET_TRACK_EVENT, |event| {
+            put_uint(event, TRACK_EVENT_TYPE, TYPE_SLICE_BEGIN);
+            put_uint(event, TRACK_EVENT_TRACK_UUID, track);
+            put_string(event, TRACK_EVENT_CATEGORIES, category.name());
+            put_string(event, TRACK_EVENT_NAME, name);
+        });
+    });
+}
+
+fn encode_end(packet: &mut Vec<u8>, timestamp: u64, track: u64) {
+    put_packet(packet, |packet| {
+        put_uint(packet, PACKET_TIMESTAMP, timestamp);
+        put_uint(packet, PACKET_SEQUENCE_FLAGS, SEQ_NEEDS_INCREMENTAL_STATE);
+        put_message(packet, PACKET_TRACK_EVENT, |event| {
+            put_uint(event, TRACK_EVENT_TYPE, TYPE_SLICE_END);
+            put_uint(event, TRACK_EVENT_TRACK_UUID, track);
+        });
+    });
+}
+
+/// Test hooks.
+#[cfg(test)]
+pub(crate) fn temp_trace_path() -> Option<PathBuf> {
+    lock_session().as_ref().map(|s| s.temp_path.clone())
+}
+
+#[cfg(test)]
+pub(crate) fn scratch_capacity() -> usize {
+    lock_session().as_ref().map_or(0, |s| s.scratch.capacity())
+}
+
+#[cfg(test)]
+pub(crate) fn break_writer() {
+    if let Some(session) = lock_session().as_mut() {
+        // A read-only handle to the file: every write fails.
+        session.writer = File::open(&session.temp_path)
+            .ok()
+            .map(|f| BufWriter::with_capacity(1, f));
+    }
+}
+
+#[cfg(test)]
 /// Tracing is global, the tests that use it take turns. Starts with tracing disabled.
 #[cfg(test)]
 pub(crate) fn exclusive() -> MutexGuard<'static, ()> {
@@ -864,6 +984,78 @@ mod tests {
         fs::remove_file(&file).unwrap();
         disable();
         assert!(!is_enabled());
+    }
+
+    #[test]
+    fn events_are_streamed_not_held_in_memory() {
+        let _lock = exclusive();
+        enable();
+        let temp = temp_trace_path().expect("session");
+        assert!(temp.starts_with(std::env::temp_dir()));
+        let name = temp.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with(&format!("jupedsim_trace{}", std::process::id())));
+        assert!(name.ends_with(".pftrace"));
+        for _ in 0..20_000 {
+            drop(event("streamed"));
+        }
+        // The file grows during the session, the session keeps no events.
+        assert!(fs::metadata(&temp).unwrap().len() > 100_000);
+        assert!(scratch_capacity() < 1024);
+        let trace = dump();
+        assert_eq!(trace.events.len(), 40_000);
+        assert!(!temp.exists());
+    }
+
+    #[test]
+    fn temporary_file_is_gone_after_dump_and_after_disable() {
+        let _lock = exclusive();
+        enable();
+        let temp = temp_trace_path().unwrap();
+        assert!(temp.exists());
+        disable();
+        assert!(!temp.exists());
+        enable();
+        let temp = temp_trace_path().unwrap();
+        dump_and_reset("");
+        assert!(!temp.exists());
+        enable();
+        let temp = temp_trace_path().unwrap();
+        let _ = dump();
+        assert!(!temp.exists());
+        // Also if saving fails.
+        enable();
+        let temp = temp_trace_path().unwrap();
+        let errors = collect_errors();
+        dump_and_reset("/nonexistent-directory/trace.pftrace");
+        logger::clear_callback(Level::Error);
+        assert_eq!(errors.lock().unwrap().len(), 1);
+        assert!(!temp.exists());
+    }
+
+    #[test]
+    fn write_failure_is_logged_once_then_dump_fails() {
+        let _lock = exclusive();
+        let errors = collect_errors();
+        enable();
+        break_writer();
+        for _ in 0..10 {
+            drop(event("lost"));
+        }
+        assert!(is_enabled());
+        assert_eq!(errors.lock().unwrap().len(), 1);
+        assert!(errors.lock().unwrap()[0].starts_with("Failed to write Perfetto trace to: "));
+        let temp = temp_trace_path().unwrap();
+        let file = std::env::temp_dir().join(format!("jupedsim-broken-{}", std::process::id()));
+        dump_and_reset(file.to_str().unwrap());
+        logger::clear_callback(Level::Error);
+        assert!(!file.exists());
+        assert!(!temp.exists());
+        let errors = errors.lock().unwrap();
+        assert_eq!(errors.len(), 2);
+        assert_eq!(
+            errors[1],
+            format!("Failed to save Perfetto trace to: {}", file.display())
+        );
     }
 
     #[test]
