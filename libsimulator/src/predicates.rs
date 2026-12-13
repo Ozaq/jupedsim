@@ -12,7 +12,7 @@ use robust::{Coord, Coord3D};
 use crate::{
     kernel::{Point, Point3},
     line_segment::LineSegment,
-    mathematics::max,
+    mathematics::{max, min},
 };
 
 /// How three points turn, or on which side of a line a point lies.
@@ -123,6 +123,11 @@ pub fn collinear(p: Point3, q: Point3, r: Point3) -> bool {
 ///
 /// Follows `CGAL::do_intersect(Segment_2, Segment_2)`.
 pub fn do_intersect(a: LineSegment, b: LineSegment) -> bool {
+    let (a_low, a_high) = (min(a.p1.y, a.p2.y), max(a.p1.y, a.p2.y));
+    let (b_low, b_high) = (min(b.p1.y, b.p2.y), max(b.p1.y, b.p2.y));
+    if a_high < b_low || b_high < a_low {
+        return false;
+    }
     let sorted = |s: LineSegment| {
         if s.p1 < s.p2 {
             (s.p1, s.p2)

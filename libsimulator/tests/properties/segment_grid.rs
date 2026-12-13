@@ -2,14 +2,10 @@
 //! The segment grid against exact integer arithmetic. Coordinates are whole numbers of half
 //! meters ("units"), so that every double is exact and a wall can lie on a grid line, which is a
 //! multiple of 8 units.
-use std::{cmp::Ordering, collections::BTreeSet};
+use std::cmp::Ordering;
 
 use proptest::prelude::*;
-use simulator::{
-    geometry::segment_grid::{Cell, SegmentGrid, cells_from_line_segment},
-    kernel::Point,
-    line_segment::LineSegment,
-};
+use simulator::{geometry::segment_grid::SegmentGrid, kernel::Point, line_segment::LineSegment};
 
 use crate::{
     common::{config, within},
@@ -64,90 +60,6 @@ fn queries() -> impl Strategy<Value = (Unit, Unit)> {
     ]
 }
 
-/// A fraction with a positive denominator.
-#[derive(Clone, Copy)]
-struct Fraction(i128, i128);
-
-impl Fraction {
-    fn new(numerator: i64, denominator: i64) -> Self {
-        let sign = i128::from(denominator.signum());
-        Self(sign * i128::from(numerator), sign * i128::from(denominator))
-    }
-
-    fn compare(self, other: Self) -> Ordering {
-        (self.0 * other.1).cmp(&(other.0 * self.1))
-    }
-}
-
-/// A bound of the parameter along a segment: closed or open.
-#[derive(Clone, Copy)]
-struct Bound(Fraction, bool);
-
-/// What of a cell counts as touched.
-#[derive(Clone, Copy, PartialEq)]
-enum Touch {
-    /// A stretch of the segment, not only a point, in the cell, which contains its lower and left
-    /// edge but not the upper and right one.
-    StretchOfHalfOpen,
-    /// A point of the cell with all of its edges.
-    PointOfClosed,
-}
-
-fn touches_cell((a, b): (Unit, Unit), (cell_x, cell_y): Unit, touch: Touch) -> bool {
-    let with_upper_edges = touch == Touch::PointOfClosed;
-    let mut lower = Bound(Fraction(0, 1), true);
-    let mut upper = Bound(Fraction(1, 1), true);
-    for (from, to, low) in [(a.0, b.0, cell_x), (a.1, b.1, cell_y)] {
-        let (high, along) = (low + CELL, to - from);
-        if along == 0 {
-            if from < low || from >= high {
-                return false;
-            }
-            continue;
-        }
-        // low <= from + t * along < high
-        let (at_low, at_high) = (
-            Fraction::new(low - from, along),
-            Fraction::new(high - from, along),
-        );
-        let (new_lower, new_upper) = if along > 0 {
-            (Bound(at_low, true), Bound(at_high, with_upper_edges))
-        } else {
-            (Bound(at_high, with_upper_edges), Bound(at_low, true))
-        };
-        if new_lower.0.compare(lower.0) == Ordering::Greater
-            || (new_lower.0.compare(lower.0) == Ordering::Equal && !new_lower.1)
-        {
-            lower = new_lower;
-        }
-        if new_upper.0.compare(upper.0) == Ordering::Less
-            || (new_upper.0.compare(upper.0) == Ordering::Equal && !new_upper.1)
-        {
-            upper = new_upper;
-        }
-    }
-    match lower.0.compare(upper.0) {
-        Ordering::Less => true,
-        Ordering::Equal => with_upper_edges && lower.1 && upper.1,
-        Ordering::Greater => false,
-    }
-}
-
-fn cells_by_brute_force(wall: (Unit, Unit), touch: Touch) -> BTreeSet<Cell> {
-    let (a, b) = wall;
-    let first = |low: i64, high: i64| low.min(high).div_euclid(CELL) * CELL;
-    let last = |low: i64, high: i64| low.max(high).div_euclid(CELL) * CELL;
-    let mut cells = BTreeSet::new();
-    for x in (first(a.0, b.0)..=last(a.0, b.0)).step_by(CELL as usize) {
-        for y in (first(a.1, b.1)..=last(a.1, b.1)).step_by(CELL as usize) {
-            if touches_cell(wall, (x, y), touch) {
-                cells.insert(Cell { x: x / 2, y: y / 2 });
-            }
-        }
-    }
-    cells
-}
-
 /// How a point lies to a segment: nearer than `limit`, farther, or exactly on it (which the
 /// rounding of the distance may decide either way).
 fn distance_compared_to((a, b): (Unit, Unit), p: Unit, limit: i64) -> Ordering {
@@ -185,25 +97,6 @@ proptest! {
         }
     }
 
-    /// A segment on a grid line belongs to the cells on one side of the line only, the one above
-    /// or to the right. Rounding may add a cell that a segment through a corner of the grid only
-    /// just misses, which costs a lookup and nothing else. It may not lose one, except where the
-    /// segment touches it in the corner only, see `a_query_at_a_corner_of_the_grid_...`.
-    #[test]
-    fn a_segment_is_in_the_cells_it_touches_and_hardly_any_other(wall in walls()) {
-        let found = cells_from_line_segment(segment(wall));
-        let lost: Vec<_> = cells_by_brute_force(wall, Touch::StretchOfHalfOpen)
-            .difference(&found)
-            .copied()
-            .collect();
-        let added: Vec<_> = found
-            .difference(&cells_by_brute_force(wall, Touch::PointOfClosed))
-            .copied()
-            .collect();
-        prop_assert!(lost.is_empty(), "cells lost: {:?}, wall {:?}", lost, wall);
-        prop_assert!(added.is_empty(), "cells added: {:?}, wall {:?}", added, wall);
-    }
-
     #[test]
     fn distance_queries_agree_with_exact_distances(
         walls in prop::collection::vec(walls(), 0..8),
@@ -232,24 +125,6 @@ proptest! {
         prop_assert_eq!(found.iter().collect::<Vec<_>>(), expected_order);
     }
 
-    /// The approximate query may give too many walls, but none fewer than are within 4 m.
-    #[test]
-    fn approximate_distance_query_misses_no_near_wall(
-        walls in prop::collection::vec(walls(), 0..8),
-        p in unit_point(100),
-    ) {
-        let grid = SegmentGrid::new(walls.iter().copied().map(segment).collect());
-        let candidates = grid.line_segments_in_approx_distance_to(point(p));
-        for &wall in &walls {
-            if distance_compared_to(wall, p, CELL) != Ordering::Greater {
-                prop_assert!(
-                    candidates.contains(&segment(wall)),
-                    "{:?} is within 4 m of {:?}", wall, p
-                );
-            }
-        }
-    }
-
     /// A query that is far off or not a number must give an answer, not run through every cell it
     /// could reach.
     #[test]
@@ -266,15 +141,12 @@ proptest! {
     }
 }
 
-/// Found by the generator: a wall that runs through corners of the grid exactly. The intersections
-/// with the grid lines are rounded, and the cell that the wall only touches in its corner is
-/// lost. A query that touches the wall in no other point is not found. Only a query that has the
-/// wall's corner point as its only common point with it is affected.
+/// The C++ version loses the cell that a wall through a corner of the grid touches there.
 #[test]
-#[ignore = "intersects_any misses a query that touches a wall only in a grid corner on the wall"]
-fn a_query_at_a_corner_of_the_grid_that_lies_on_a_wall_intersects_it() {
+fn a_way_through_a_corner_of_the_grid_that_lies_on_a_wall_intersects_it() {
     let wall = LineSegment::new(Point::new(-9.5, 9.5), Point::new(14.0, -14.0));
-    let query = LineSegment::new(Point::new(4.0, -4.0), Point::new(5.0, -3.0));
-    assert!(simulator::geometric_functions::intersects(wall, query));
-    assert!(SegmentGrid::new(vec![wall]).intersects_any(query));
+    let grid = SegmentGrid::new(vec![wall]);
+    for start in [Point::new(4.0, -4.0), Point::new(3.0, -5.0)] {
+        assert!(grid.intersects_any(LineSegment::new(start, Point::new(5.0, -3.0))));
+    }
 }

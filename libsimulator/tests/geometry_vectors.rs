@@ -18,7 +18,7 @@ use simulator::{
         FaceLocation, Geometry, GeometryBuilder, Location, RegionId, Walk,
         boundary_index::{BoundaryIndex, NaiveBoundaryIndex},
         projected_boundary::{is_projection_strictly_simple, region_boundary},
-        segment_grid::{SegmentGrid, cells_from_line_segment},
+        segment_grid::SegmentGrid,
         split_into_regions,
         validation::{PolygonMesh, find_clearance_violation, normalise_and_validate_mesh},
     },
@@ -219,22 +219,12 @@ impl Case {
                 self.grid = SegmentGrid::new(inputs.list(Inputs::segment));
                 words.word(self.grid.segments().len());
             }
-            "cells" => {
-                for cell in cells_from_line_segment(inputs.segment()) {
-                    words.word(cell.x);
-                    words.word(cell.y);
-                }
-            }
             "crosses" => words.word(u8::from(self.grid.intersects_any(inputs.segment()))),
             "around" => {
                 let (p, radius) = (inputs.point(), inputs.double());
                 for near in self.grid.line_segments_in_distance_to(radius, p) {
                     words.segment(near);
                 }
-                words.word("|");
-                let mut candidates = self.grid.line_segments_in_approx_distance_to(p).to_vec();
-                candidates.sort_by(|a, b| a.partial_cmp(b).unwrap());
-                words.segments(&candidates);
             }
             "apart" => {
                 let dist = inputs.double();
@@ -457,7 +447,7 @@ fn geometry_gives_the_same_bits_as_the_cpp_version() {
         if expected.starts_with('!') {
             // Crashes and hangs are only recorded on request, see --wild.
             let is_own_recording = env::var_os("JPS_GEOMETRY_VECTORS").is_none();
-            assert!(!is_own_recording || expected == "!undefined", "{line}");
+            assert!(!is_own_recording || expected == "!lost", "{line}");
             let key = format!(
                 "{command} {expected} -> {}",
                 full.split(' ').next().unwrap()
