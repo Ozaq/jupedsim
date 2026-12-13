@@ -71,26 +71,10 @@ intersphinx_mapping = {
 }
 
 # -- Automatic generation of API doc -----------------------------------------
-# Analyse the imported (built or installed) package, not python_modules/: the
-# native types exist for autoapi only as the pybind11-stubgen stubs
-# (pyjupedsim.pyi) that the build generates into the package.
+# Analyse the imported (installed) package, not python_modules/: the native
+# types exist for autoapi only as the stubs (pyjupedsim.pyi) that ship in the
+# package.
 autoapi_dirs = [os.path.dirname(jupedsim.__file__)]
-# A build stage keeps symlinks to deleted sources until CMake re-runs; autoapi
-# would crash on them with a bare FileNotFoundError.
-_DANGLING_LINKS = sorted(
-    path
-    for root, _, files in os.walk(autoapi_dirs[0])
-    for path in (os.path.join(root, name) for name in files)
-    if os.path.islink(path) and not os.path.exists(path)
-)
-if _DANGLING_LINKS:
-    raise ConfigError(
-        "Dangling symlinks in the analysed jupedsim package (stale build "
-        "stage?): "
-        + ", ".join(_DANGLING_LINKS)
-        + ". Re-run the build (ninja re-runs CMake, which removes them) or "
-        "delete them: find <build-dir>/stage -xtype l -delete"
-    )
 autoapi_root = "api"
 autoapi_options = [
     "members",

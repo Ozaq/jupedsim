@@ -30,10 +30,10 @@ Checks: >-
     modernize-unary-static-assert,
     modernize-use-bool-literals,
     modernize-use-override,
-# Only our own headers; never third-party/ or generated headers in the build dir
-# (build_info.hpp, corrosion cxxbridge). The CMake targets pass the same filter anchored at
-# the checkout root.
-HeaderFilterRegex: '^.*/(libsimulator|libcommon|python_bindings_jupedsim|tools)/'
+# Only our own headers (the C++ glue in libcgal/); never third-party/ or the headers that cxx
+# generates in the build dir. The CMake targets pass the same filter anchored at the checkout
+# root.
+HeaderFilterRegex: '^.*/libcgal/'
 CheckOptions:
     # Headers from third-party/ are neither asked for nor removed: their symbols resolve to
     # internal headers, and some only provide specializations. clangd does not read this
@@ -55,8 +55,6 @@ CheckOptions:
     readability-identifier-naming.TemplateParameterCase: CamelCase
     readability-identifier-naming.EnumConstantCase: CamelCase
     readability-identifier-naming.FunctionCase: lower_case
-    # PrintTo is the name googletest looks up (by ADL) to print a value (TestCommon.hpp).
-    readability-identifier-naming.FunctionIgnoredRegexp: '^PrintTo$'
     readability-identifier-naming.MethodCase: lower_case
     readability-identifier-naming.VariableCase: lower_case
     readability-identifier-naming.ParameterCase: lower_case
@@ -72,10 +70,9 @@ CheckOptions:
     readability-identifier-naming.MacroDefinitionCase: UPPER_CASE
     readability-identifier-naming.NamespaceCase: lower_case
     readability-identifier-naming.InlineNamespaceCase: lower_case
-    # Names the standard library protocol spells in snake_case, plus cast_op_type, which
-    # pybind11's type_caster protocol looks up as a dependent name (type_casters.hpp).
-    readability-identifier-naming.TypeAliasIgnoredRegexp: '^(value_type|difference_type|iterator_category|pointer|reference|size_type|iterator|const_iterator|cast_op_type)$'
-    readability-identifier-naming.TypedefIgnoredRegexp: '^(value_type|difference_type|iterator_category|pointer|reference|size_type|iterator|const_iterator|cast_op_type)$'
+    # Names the standard library protocol spells in snake_case.
+    readability-identifier-naming.TypeAliasIgnoredRegexp: '^(value_type|difference_type|iterator_category|pointer|reference|size_type|iterator|const_iterator)$'
+    readability-identifier-naming.TypedefIgnoredRegexp: '^(value_type|difference_type|iterator_category|pointer|reference|size_type|iterator|const_iterator)$'
     readability-identifier-naming.IgnoreMainLikeFunctions: true
     # Rename uses of dependent members in templates too (needed by tidy-fix).
     readability-identifier-naming.AggressiveDependentMemberLookup: true

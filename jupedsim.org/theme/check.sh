@@ -11,8 +11,8 @@
 #
 #   bash jupedsim.org/theme/check.sh [--build-dir <path>] [--keep <dir>]
 #
-# --build-dir  build directory whose `environment` is sourced
-#              (default: <worktree>/../<worktree basename>-build)
+# --build-dir  CMake build directory that holds website/ (default:
+#              <worktree>/../<worktree basename>-build)
 # --keep <dir> write outputs to <dir> (wiped first) and keep them;
 #              default is a temp dir removed on exit. <dir> must be new,
 #              empty or an earlier --keep dir, and not inside the checkout.
@@ -47,12 +47,12 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-if [ ! -f "$build_dir/environment" ]; then
-    echo "error: $build_dir/environment not found; configure the build dir or pass --build-dir" >&2
+# The docs import jupedsim: install it first, with `maturin develop --release`.
+if ! python -c "import jupedsim.pyjupedsim" 2>/dev/null; then
+    echo "error: jupedsim is not installed for $(command -v python); run 'maturin develop --release'" >&2
     exit 2
 fi
-# shellcheck disable=SC1091
-source "$build_dir/environment"
+export PYTHONPATH="$repo/python_modules/jupedsim_examples${PYTHONPATH:+:$PYTHONPATH}"
 
 marker=".jupedsim-book-check"
 if [ -n "$keep" ]; then
