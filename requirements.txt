@@ -6,10 +6,9 @@ hdf5plugin~=7.0
 # jupedsim_vis/, needed to run it from the checkout and for its tests
 pyside6~=6.8
 vtk~=9.4
-# build deps
+# build deps (keep maturin in sync with [build-system] in pyproject.toml)
 build
-scikit-build-core~=1.1
-pybind11-stubgen>=3.0,<4
+maturin>=1.16,<2
 
 # test deps
 pytest~=9.1

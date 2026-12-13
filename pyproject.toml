@@ -68,13 +68,7 @@ include = [
     { path = "third-party/cgal/LICENSE*", format = "sdist" },
     { path = "third-party/cgal/LICENSES/**/*", format = "sdist" },
 ]
-exclude = [
-    "**/__pycache__/**",
-    # The C++ implementation, which lies next to the crates.
-    { path = "libsimulator/{src,test,benchmark}/**/*.{cpp,hpp}", format = "sdist" },
-    { path = "python_bindings_jupedsim/**/*.{cpp,hpp}", format = "sdist" },
-    { path = "**/CMakeLists.txt", format = "sdist" },
-]
+exclude = ["**/__pycache__/**"]
 
 [tool.pytest.ini_options]
 # Tests marked slow (minutes) only run on request: -m slow, or
