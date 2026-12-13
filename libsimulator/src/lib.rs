@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! The JuPedSim simulator core.
 
+#![forbid(unsafe_code)]
+
 pub mod aabb;
 pub mod agent_generations;
 pub mod agent_removal_system;
