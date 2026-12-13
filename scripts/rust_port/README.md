@@ -119,3 +119,16 @@ Adding a scenario: a function `fn(ctx)` registered with `@scenario(name, group, 
 `ctx.add_agent`, `ctx.add_target`, `ctx.add_route` (they fix the id base), step with
 `ctx.iterate(n)`, log query results with `ctx.log(label, value)` or `ctx.call(label, fn, *args)`
 (which also logs the exception). Keep every draw seeded and inside the function.
+
+## Test vectors from the C++ core
+
+`reference_vectors.sh`, `geometry_vectors.sh`, `model_vectors.sh` and `simulation_vectors.sh`
+compile the `*_vectors.cpp` next to them against the C++ core and write the files in
+`libsimulator/tests/data/`, which the Rust tests `*_vectors` compare with. This repository no
+longer has the C++ core, so pass the build of the reference checkout:
+
+```sh
+bash scripts/rust_port/reference_vectors.sh ../rust-port-cpp-ref-build /tmp/reference_vectors.txt
+```
+
+With the default numbers the files are the committed ones.

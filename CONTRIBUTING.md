@@ -13,3 +13,15 @@ reproduces the problem.
 > a git trailer naming the model and the provider's no-reply address, e.g.:
 > `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
 
+## Building and testing
+
+How to build JuPedSim from source is in the [README](README.md#building-from-source).
+Before you open a pull request, run
+
+```sh
+pre-commit run --all-files   # clang-format for the C++ glue, ruff for Python
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --release --workspace
+PYTHONPATH=python_modules/jupedsim_examples pytest python_modules/jupedsim/tests python_modules/jupedsim_examples/tests
+```

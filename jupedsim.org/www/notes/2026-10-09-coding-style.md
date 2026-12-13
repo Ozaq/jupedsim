@@ -17,6 +17,9 @@ for both sides.
 This page is the reference. The rules are enforced by clang-format (layout) and clang-tidy
 (names) in CI, so a pull request that breaks them fails before anyone reads it.
 
+Update: the core has since been ported to Rust. The only C++ left is the glue to CGAL in
+`libcgal/`, and these rules apply to it. The Rust code follows rustfmt and clippy.
+
 ## The rules in one line
 
 Types and template parameters are `PascalCase`; everything you call or read is
@@ -52,9 +55,8 @@ reserved for macros. Operators, constructors, destructors and `main` have no nam
   apply access-dependent styles to them, and one rule for all is better than a rule the tool
   cannot check.
 - Names required by a standard or library protocol are spelled as that protocol spells them
-  (`value_type`, `iterator_category`, CGAL's `Rebind_TDS`, pybind11's `cast_op_type`,
-  googletest's `PrintTo`). They are listed explicitly in `.clang-tidy`; add a new one there
-  with a comment saying which protocol needs it.
+  (`value_type`, `iterator_category`, CGAL's `Rebind_TDS`). They are listed explicitly in
+  `.clang-tidy`; add a new one there with a comment saying which protocol needs it.
 - File and directory names are not tool-checked.
 
 ## In code
@@ -96,8 +98,7 @@ groups. Every file starts with `// SPDX-License-Identifier: LGPL-3.0-or-later`; 
 - `.clang-tidy` at the repository root holds the naming rules
   (`readability-identifier-naming`) and the other checks that run. It is the only place that
   decides what clang-tidy checks; the build targets and the CI script pass no check list.
-- `third-party/` and generated headers (`build_info.hpp`, the floor field's cxxbridge header)
-  are never checked.
+- `third-party/` and the headers that `cxx` generates from the Rust bridges are never checked.
 - Locally: configure with `-DWITH_FORMAT=ON -DWITH_TIDY=ON` (clang-format 23 and clang-tidy
   23 on `PATH`, or `CLANG_FORMAT` / `CLANG_TIDY` pointing at them), then `ninja check-format`
   and `ninja check-tidy`. `ninja reformat` and `ninja tidy-fix` apply the fixes. On macOS

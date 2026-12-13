@@ -5,7 +5,9 @@
 #
 # Usage: model_vectors.sh <C++ build directory> <output file> [<parts per model> <agents> <steps>]
 #
-# The build directory has to hold a release build of the C++ core made with Ninja or Make. The
+# The build directory has to hold a release build of the C++ core made with Ninja or Make. This
+# repository no longer has that core: use ../rust-port-cpp-ref-build, the build of the untouched
+# checkout ../rust-port-cpp-ref. Both are only read. The
 # vectors in libsimulator/tests/data were written with the default numbers. To compare more:
 #
 #   model_vectors.sh <build> /tmp/models.txt 100 40 50

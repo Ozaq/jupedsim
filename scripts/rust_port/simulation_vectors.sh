@@ -7,7 +7,9 @@
 #            [<first scenario> <count> <max agents> <operations> <max iterations at once> \
 #             <full|hashed>]
 #
-# The build directory has to hold a release build of the C++ core made with Ninja or Make. The
+# The build directory has to hold a release build of the C++ core made with Ninja or Make. This
+# repository no longer has that core: use ../rust-port-cpp-ref-build, the build of the untouched
+# checkout ../rust-port-cpp-ref. Both are only read. The
 # vectors in libsimulator/tests/data were written with the default numbers. To compare more:
 #
 #   simulation_vectors.sh <build> /tmp/simulations.txt 10000 500 30 80 40
