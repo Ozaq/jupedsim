@@ -55,6 +55,7 @@ D5. **Stubs checked in** rather than generated: pybind11-stubgen cannot type PyO
 | V1 | Changing an agent from inside a model callback fails; the C++ allows it | `RefCell`: the agents are borrowed while models run |
 | V2 | A vertical mesh face under a query is an error; in C++ undefined behaviour | no null dereference in Rust |
 | V3 | Overloads got names: `no_geometry_along`, `reroute_to_stage`, `add_steered_agent`, ... | Rust has no overloading (core only, Python unchanged) |
+| V4 | Own Perfetto trace writer: no 8 MB ring buffer that drops events, threads and process are named, thread ids are not those of the OS | replaces the Perfetto SDK; same categories, slices and temp file handling |
 
 C++ tests not ported, because they test C++ mechanics only: the static asserts of `kernel.hpp` and
 `CgalAccessorsExposeStorage`, the move half of `UniqueId.CanBeMovedAndCopied`,
@@ -94,3 +95,10 @@ the main session reproduced it; the others are as reported by the harness agent.
   vectors (fixture committed; a 364 MB run by the agent found one tie-rounding difference between
   Rust's and {fmt}'s shortest doubles, fixed).
 - Started in parallel, each in its own worktree: geometry, models, timing/tracing.
+- Timing and tracing merged (sonnet, 11 min in two rounds). The first version kept the whole trace in
+  memory, so a long traced run could have used up all memory; sent back, it now streams to a temp file
+  like the C++. Reviewed and checked independently after the merge: 221 tests pass, 35 ignored, clippy
+  clean.
+  Perfetto's trace processor reads the Rust trace without errors. Still open: the Rust trace came
+  from a small generator, so a trace of a real simulation has to be compared with the C++ once the
+  simulation is ported (task 8).
