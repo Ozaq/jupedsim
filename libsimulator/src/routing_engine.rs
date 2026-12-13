@@ -49,7 +49,7 @@ impl RoutingEngine {
     pub fn get_orientation(&mut self, from: &Location, to: &RoutingTarget) -> Result<Vector> {
         match to {
             RoutingTarget::Location(location) => self.shortest_path.get_orientation(from, location),
-            RoutingTarget::Destination(destination) => {
+            RoutingTarget::Stage { destination, .. } => {
                 destination.orientation(&mut self.floorfield, from)
             }
         }

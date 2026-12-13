@@ -32,7 +32,8 @@ use crate::{
     stage::{Stage, StageId},
     stage_description::{StageArea, StageDescription},
     stage_manager::StageManager,
-    strategical_desicion_system, tactical_decision_system,
+    strategical_desicion_system::{self, follow},
+    tactical_decision_system,
     timing::Timer,
     tracing,
 };
@@ -199,39 +200,19 @@ impl Parts<'_> {
             None => route.first_stage(&self.stage_manager),
         }
     }
-
-    /// The agent `id`. Fails if it leaves the simulation.
-    fn reroutable(&mut self, id: AgentId) -> Result<&mut GenericAgent> {
-        let agent = self.agents.find_mut(id).ok_or_else(|| unknown_agent(id))?;
-        if agent.leaving {
-            return Err(Error::Simulation(format!(
-                "Agent {} leaves the simulation at the beginning of the next iteration; it cannot \
-                 be rerouted.",
-                id_and_name(id, &agent.name)
-            )));
-        }
-        Ok(agent)
-    }
 }
 
-/// Lets `agent` follow `route_id` from `stage_id` on.
-fn follow(
-    agent: &mut GenericAgent,
-    route_id: RouteId,
-    stage_id: StageId,
-    stage_manager: &mut StageManager,
-) -> Result<()> {
-    let destination = stage_manager.stage(stage_id)?.destination;
-    if agent.stage_id == StageId::INVALID {
-        stage_manager.handle_new_agent(stage_id)?;
-    } else {
-        stage_manager.migrate_agent(agent.stage_id, stage_id)?;
+/// The agent `id`. Fails if it leaves the simulation.
+fn reroutable(agents: &mut AgentGenerations, id: AgentId) -> Result<&mut GenericAgent> {
+    let agent = agents.find_mut(id).ok_or_else(|| unknown_agent(id))?;
+    if agent.leaving {
+        return Err(Error::Simulation(format!(
+            "Agent {} leaves the simulation at the beginning of the next iteration; it cannot be \
+             rerouted.",
+            id_and_name(id, &agent.name)
+        )));
     }
-    agent.route_id = route_id;
-    agent.stage_id = stage_id;
-    agent.current_target = RoutingTarget::Destination(destination);
-    agent.target_reached = false;
-    Ok(())
+    Ok(agent)
 }
 
 /// Fails unless the stage exists and is part of `route`.
@@ -670,13 +651,11 @@ impl Simulation {
     ) -> Result<()> {
         let _guard = self.enter("reroute")?;
         let mut parts = self.parts("reroute")?;
-        parts.reroutable(agent_id)?;
+        // Checked first: choosing a stage takes a turn in the route's first transition.
+        reroutable(&mut parts.agents, agent_id)?;
         let stage_id = parts.first_stage(route_id, first_stage)?;
         let parts = &mut parts;
-        let agent = parts
-            .agents
-            .find_mut(agent_id)
-            .ok_or_else(|| unknown_agent(agent_id))?;
+        let agent = reroutable(&mut parts.agents, agent_id)?;
         follow(agent, route_id, stage_id, &mut parts.stage_manager)
     }
 
@@ -684,18 +663,14 @@ impl Simulation {
     pub fn reroute_to_stage(&self, agent_id: AgentId, first_stage: StageId) -> Result<()> {
         let _guard = self.enter("reroute")?;
         let mut parts = self.parts("reroute")?;
-        let route_id = parts.reroutable(agent_id)?.route_id;
-        if route_id == RouteId::INVALID {
+        let Some(route_id) = reroutable(&mut parts.agents, agent_id)?.route_id() else {
             return Err(Error::InvalidValue(
                 "The agent has no route; pass route=.".to_owned(),
             ));
-        }
+        };
         let stage_id = parts.first_stage(route_id, Some(first_stage))?;
         let parts = &mut parts;
-        let agent = parts
-            .agents
-            .find_mut(agent_id)
-            .ok_or_else(|| unknown_agent(agent_id))?;
+        let agent = reroutable(&mut parts.agents, agent_id)?;
         follow(agent, route_id, stage_id, &mut parts.stage_manager)
     }
 
@@ -705,12 +680,11 @@ impl Simulation {
         self.check_routable(steer_to, "steer_to", "reroute")?;
         let mut parts = self.parts("reroute")?;
         let parts = &mut parts;
-        let agent = parts.reroutable(agent_id)?;
-        let left = std::mem::replace(&mut agent.stage_id, StageId::INVALID);
-        agent.route_id = RouteId::INVALID;
+        let agent = reroutable(&mut parts.agents, agent_id)?;
+        let left = agent.stage_id();
         agent.current_target = RoutingTarget::Location(*steer_to);
         agent.target_reached = false;
-        if left != StageId::INVALID {
+        if let Some(left) = left {
             parts.stage_manager.handle_remove_agent(left)?;
         }
         Ok(())

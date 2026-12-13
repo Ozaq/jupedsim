@@ -3,9 +3,7 @@
 use pyo3::prelude::*;
 use simulator::{
     generic_agent::{AgentId, GenericAgent},
-    route::RouteId,
     routing_target::RoutingTarget,
-    stage::StageId,
 };
 
 use crate::{
@@ -63,12 +61,12 @@ impl PyAgent {
 
     #[getter]
     fn route_id(&self) -> PyResult<Option<u64>> {
-        self.read(|agent| (agent.route_id != RouteId::INVALID).then(|| agent.route_id.get()))
+        self.read(|agent| agent.route_id().map(|id| id.get()))
     }
 
     #[getter]
     fn target_id(&self) -> PyResult<Option<u64>> {
-        self.read(|agent| (agent.stage_id != StageId::INVALID).then(|| agent.stage_id.get()))
+        self.read(|agent| agent.stage_id().map(|id| id.get()))
     }
 
     #[getter]
@@ -86,7 +84,7 @@ impl PyAgent {
     fn current_target(&self) -> PyResult<Option<PyLocation>> {
         Ok(match self.read(|agent| agent.current_target)? {
             RoutingTarget::Location(location) => Some(self.simulation.get().location(location)),
-            RoutingTarget::Destination(_) => None,
+            RoutingTarget::Stage { .. } => None,
         })
     }
 

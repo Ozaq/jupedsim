@@ -75,7 +75,9 @@ Compile flags for the glue: C++20, `-ffp-contract=off`, `-frounding-math` (GCC),
   >= 16 (`1e-05`, `1e+20`), `inf`, `nan`. Rust's `Display` differs; use `FmtDouble`.
 - `Vector`, `Point`: `Copy` structs of two `f64`, distinct types as in C++.
 - Ids: `AgentId`, `StageId`, `RouteId`, newtypes over `u64` from `unique_id!`, each with its own
-  process-wide counter starting at 1; 0 is invalid.
+  process-wide counter starting at 1. There is no invalid id: what may be absent is an `Option`.
+- `RoutingTarget`: where an agent goes. Either a stage, with its route and destination, or the
+  location the agent is steered to, so an agent on no route has no stage either.
 - `Location`: `Copy`, `{geometry_id, xy, region, face, z}`. No pointer: methods that need the
   geometry take `&Geometry`. `geometry_id` comes from a process-wide counter (`belongs_to`).
 - `Geometry`: immutable, shared as `Arc<Geometry>`.

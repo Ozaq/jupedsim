@@ -708,7 +708,7 @@ fn a_rejected_agent_takes_no_turn_and_targets_no_stage() {
     let route = room.sim.add_route(&[in_turn], String::new()).unwrap();
     let first_stage = |xy| {
         let id = room.add_agent(xy, route)?;
-        room.sim.agent(id).map(|agent| agent.stage_id)
+        room.sim.agent(id).map(|agent| agent.stage_id().unwrap())
     };
 
     set_hook(Hook::Seed, rejected);

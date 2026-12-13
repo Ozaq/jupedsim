@@ -524,8 +524,8 @@ fn everything(sim: &Simulation) -> Result<String> {
             " A {} {} {} {} {} {}",
             agent.id,
             name_or_dash(&agent.name),
-            agent.route_id,
-            agent.stage_id,
+            agent.route_id().map_or(0, RouteId::get),
+            agent.stage_id().map_or(0, StageId::get),
             u8::from(agent.target_reached),
             u8::from(agent.leaving),
         );

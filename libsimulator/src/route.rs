@@ -28,9 +28,7 @@ pub enum TransitionDescription {
 
 impl TransitionDescription {
     pub fn fixed(next: StageId) -> Result<Self> {
-        if next == StageId::INVALID {
-            return Err(internal("Fixed transition target id is invalid."));
-        }
+        check_id(next, "Fixed")?;
         Ok(Self::Fixed(next))
     }
 
@@ -40,11 +38,8 @@ impl TransitionDescription {
                 "A round robin transition needs at least one target.",
             ));
         }
-        if weighted_stages
-            .iter()
-            .any(|(id, _)| *id == StageId::INVALID)
-        {
-            return Err(internal("Round robin transition target id is invalid."));
+        for &(id, _) in &weighted_stages {
+            check_id(id, "Round robin")?;
         }
         Ok(Self::RoundRobin(weighted_stages))
     }
@@ -55,8 +50,8 @@ impl TransitionDescription {
                 "A least targeted transition needs at least one target.",
             ));
         }
-        if target_candidates.contains(&StageId::INVALID) {
-            return Err(internal("Least targeted transition target id is invalid."));
+        for &id in &target_candidates {
+            check_id(id, "Least targeted")?;
         }
         Ok(Self::LeastTargeted(target_candidates))
     }
@@ -71,6 +66,16 @@ impl TransitionDescription {
             Self::LeastTargeted(target_candidates) => target_candidates.clone(),
         }
     }
+}
+
+/// Fails for 0, which no stage can have: ids start from 1.
+fn check_id(id: StageId, transition: &str) -> Result<()> {
+    if id.get() == 0 {
+        return Err(Error::Internal(format!(
+            "{transition} transition target id is invalid."
+        )));
+    }
+    Ok(())
 }
 
 fn internal(message: &str) -> Error {

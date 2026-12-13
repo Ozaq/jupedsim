@@ -6,8 +6,10 @@ use simulator::{
     floorfield_routing_engine::FloorfieldOptions,
     geometry::{AreaPiece, Geometry},
     kernel::Point,
+    route::RouteId,
     routing_engine::RoutingEngine,
     routing_target::RoutingTarget,
+    stage::StageId,
 };
 
 use crate::{
@@ -35,7 +37,11 @@ fn leads_to_the_nearest_area_of_a_destination() {
         piece((0.5, 0.5), (1.5, 1.5), room.room_id),
         piece((8.5, 0.5), (9.5, 1.5), room.room_id),
     ];
-    let destination = RoutingTarget::Destination(engine.register_destination(&exits).unwrap());
+    let destination = RoutingTarget::Stage {
+        route_id: RouteId::unique(),
+        stage_id: StageId::unique(),
+        destination: engine.register_destination(&exits).unwrap(),
+    };
 
     let at = |x: f64| {
         let xy = Point::new(x, 1.0);

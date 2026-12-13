@@ -134,7 +134,7 @@ fn transitions_need_targets_that_exist() {
     assert!(matches!(error, Error::NotFound(_)));
 
     fails_with(
-        TransitionDescription::fixed(StageId::INVALID),
+        TransitionDescription::fixed(StageId::from(0)),
         "Fixed transition target id is invalid.",
     );
     fails_with(
@@ -142,7 +142,7 @@ fn transitions_need_targets_that_exist() {
         "A round robin transition needs at least one target.",
     );
     fails_with(
-        TransitionDescription::round_robin(vec![(unknown, 1), (StageId::INVALID, 1)]),
+        TransitionDescription::round_robin(vec![(unknown, 1), (StageId::from(0), 1)]),
         "Round robin transition target id is invalid.",
     );
     fails_with(
@@ -150,7 +150,7 @@ fn transitions_need_targets_that_exist() {
         "A least targeted transition needs at least one target.",
     );
     fails_with(
-        TransitionDescription::least_targeted(vec![StageId::INVALID]),
+        TransitionDescription::least_targeted(vec![StageId::from(0)]),
         "Least targeted transition target id is invalid.",
     );
 }
@@ -179,7 +179,7 @@ impl InARoom {
     }
 
     fn stage_of(&self, agent: AgentId) -> StageId {
-        self.sim.agent(agent).unwrap().stage_id
+        self.sim.agent(agent).unwrap().stage_id().unwrap()
     }
 
     fn reached(&self) -> Vec<TargetReachedRecord> {
