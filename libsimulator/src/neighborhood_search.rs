@@ -27,6 +27,14 @@ struct Entry {
     index: u32,
 }
 
+/// An entry with its column of cells.
+type EntryIn = (i32, Entry);
+
+/// What the entries are sorted by.
+fn order((column, entry): &EntryIn) -> (i32, i32, u32) {
+    (*column, entry.row, entry.index)
+}
+
 /// The entries of one column of cells reach from `start` to that of the next column.
 #[derive(Clone, Copy, Debug)]
 struct Column {
@@ -46,8 +54,9 @@ pub struct NeighborhoodSearch {
     entries: Vec<Entry>,
     /// The columns that hold items, sorted.
     columns: Vec<Column>,
-    /// Only used by `update`, which reuses its memory.
-    unsorted: Vec<(i32, Entry)>,
+    /// Only used by `update`, which reuses their memory.
+    staying: Vec<EntryIn>,
+    moved: Vec<EntryIn>,
 }
 
 impl NeighborhoodSearch {
@@ -56,12 +65,13 @@ impl NeighborhoodSearch {
             cell_size,
             entries: Vec::new(),
             columns: Vec::new(),
-            unsorted: Vec::new(),
+            staying: Vec::new(),
+            moved: Vec::new(),
         }
     }
 
     /// The column of cells and, within it, the entry of an item.
-    fn entry(&self, index: usize, position: Point) -> (i32, Entry) {
+    fn entry(&self, index: usize, position: Point) -> EntryIn {
         let entry = Entry {
             position,
             row: self.cell_coordinate(position.y),
@@ -94,24 +104,53 @@ impl NeighborhoodSearch {
         }
     }
 
-    /// Builds the grid anew from `items`.
+    /// Makes this the grid of `items`, wherever they are now.
     pub fn update(&mut self, items: &[impl Located]) {
-        let mut unsorted = std::mem::take(&mut self.unsorted);
-        unsorted.clear();
-        let entries = items.iter().enumerate();
-        unsorted.extend(entries.map(|(index, item)| self.entry(index, item.xy())));
-        unsorted.sort_unstable_by_key(|(x, entry)| (*x, entry.row, entry.index));
+        let mut staying = std::mem::take(&mut self.staying);
+        let mut moved = std::mem::take(&mut self.moved);
+        staying.clear();
+        moved.clear();
+        if self.entries.len() == items.len() {
+            // Few items get into another cell from one update to the next. Only these are sorted; the
+            // others are in order already.
+            for (number, column) in self.columns.iter().enumerate() {
+                for old in &self.entries[column.start..self.start_of(number + 1)] {
+                    let index = old.index as usize;
+                    let (x, entry) = self.entry(index, items[index].xy());
+                    if x == column.x && entry.row == old.row {
+                        staying.push((x, entry));
+                    } else {
+                        moved.push((x, entry));
+                    }
+                }
+            }
+        } else {
+            let entries = items.iter().enumerate();
+            moved.extend(entries.map(|(index, item)| self.entry(index, item.xy())));
+        }
+        moved.sort_unstable_by_key(order);
 
         self.columns.clear();
         self.entries.clear();
-        for &(x, entry) in &unsorted {
-            if self.columns.last().is_none_or(|column| column.x != x) {
-                let start = self.entries.len();
-                self.columns.push(Column { x, start });
+        let mut next_staying = staying.iter().peekable();
+        for entry in &moved {
+            while let Some(before) = next_staying.next_if(|other| order(other) < order(entry)) {
+                self.append(before);
             }
-            self.entries.push(entry);
+            self.append(entry);
         }
-        self.unsorted = unsorted;
+        next_staying.for_each(|entry| self.append(entry));
+        self.staying = staying;
+        self.moved = moved;
+    }
+
+    /// Adds an entry that comes after all others.
+    fn append(&mut self, &(x, entry): &EntryIn) {
+        if self.columns.last().is_none_or(|column| column.x != x) {
+            let start = self.entries.len();
+            self.columns.push(Column { x, start });
+        }
+        self.entries.push(entry);
     }
 
     /// Where the entries of a column start; for the one after the last column, where they end.

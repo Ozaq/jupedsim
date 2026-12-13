@@ -132,6 +132,40 @@ proptest! {
         );
     }
 
+    /// An update only sorts what is in another cell than before.
+    #[test]
+    fn updating_after_some_moved_is_the_same_as_building_anew(
+        cell_size in cell_sizes(),
+        mut items in items(),
+        steps in prop::collection::vec(
+            prop::collection::vec((any::<prop::sample::Index>(), coordinates(), coordinates()), 0..8),
+            1..4,
+        ),
+        removed in prop_oneof![3 => Just(0_usize), 1 => 1_usize..5],
+        (x, y) in (coordinates(), coordinates()),
+        radius in radii(),
+    ) {
+        let center = Point::new(x, y);
+        let mut updated = NeighborhoodSearch::new(cell_size);
+        updated.update(&items);
+        for moves in steps {
+            for (index, x, y) in moves {
+                if !items.is_empty() {
+                    let index = index.index(items.len());
+                    (items[index].x, items[index].y) = (x, y);
+                }
+            }
+            items.drain(..removed.min(items.len()));
+            updated.update(&items);
+            let mut built = NeighborhoodSearch::new(cell_size);
+            built.update(&items);
+            prop_assert_eq!(
+                ids(updated.in_range(&items, center, radius)),
+                ids(built.in_range(&items, center, radius))
+            );
+        }
+    }
+
     #[test]
     fn stops_at_the_first_failure(
         cell_size in cell_sizes(),
