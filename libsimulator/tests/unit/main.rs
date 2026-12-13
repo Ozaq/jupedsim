@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! The ported GoogleTest suites: one module per C++ file in `test/`, same test names.
 mod geometry_fixtures;
+mod hooked_model;
 mod mesh_fixtures;
+mod simulation_fixtures;
 mod test_aabb;
 mod test_agent_generations;
 mod test_agent_rng;
@@ -24,6 +26,7 @@ mod test_operational_decision_system;
 mod test_operational_model;
 mod test_predicates;
 mod test_projected_boundary;
+mod test_reentrancy;
 mod test_region_split;
 mod test_route;
 mod test_routing_engine;

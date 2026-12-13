@@ -16,10 +16,6 @@ pub struct Destination {
 }
 
 impl Destination {
-    #[expect(
-        dead_code,
-        reason = "for FloorfieldRoutingEngine::register_destination"
-    )]
     pub(crate) fn new(id: usize) -> Self {
         Self { id }
     }

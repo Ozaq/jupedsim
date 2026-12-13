@@ -33,11 +33,7 @@ impl<'a> EnvironmentQuery<'a> {
 
     /// All agents within `radius` of `from`.
     /// Note: No z filtering is applied.
-    pub fn agents_in_range(
-        &self,
-        from: Point,
-        radius: f64,
-    ) -> impl Iterator<Item = &'a GenericAgent> + use<'a> {
+    pub fn agents_in_range(&self, from: Point, radius: f64) -> Vec<&'a GenericAgent> {
         self.neighborhood_search.in_range(self.agents, from, radius)
     }
 

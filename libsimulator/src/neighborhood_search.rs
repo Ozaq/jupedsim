@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashMap,
+    convert::Infallible,
     hash::{BuildHasherDefault, Hasher},
 };
 
@@ -99,27 +100,20 @@ impl NeighborhoodSearch {
     /// The items within `radius` of `position`, in an order that depends only on where they are
     /// and on their order in `items`. `items` has to be what the grid was built from.
     pub fn in_range<'a, T: Located>(
-        &'a self,
+        &self,
         items: &'a [T],
         position: Point,
         radius: f64,
-    ) -> impl Iterator<Item = &'a T> {
-        let center = self.cell_of(position);
-        let offset = (radius / self.cell_size).ceil() as i32;
-        let rows = center.idy.wrapping_sub(offset)..=center.idy.wrapping_add(offset);
-        let columns = center.idx.wrapping_sub(offset)..=center.idx.wrapping_add(offset);
-        let radius_squared = radius * radius;
-
-        columns
-            .flat_map(move |idx| rows.clone().map(move |idy| Grid2DIndex { idx, idy }))
-            .filter_map(|cell| self.grid.get(&cell))
-            .flatten()
-            .map(move |&index| &items[index])
-            .filter(move |item| distance_squared(item.xy(), position) <= radius_squared)
+    ) -> Vec<&'a T> {
+        let mut found = Vec::new();
+        let Ok(()) = self.try_for_each_in_range(items, position, radius, |item| {
+            found.push(item);
+            Ok::<_, Infallible>(())
+        });
+        found
     }
 
-    /// Calls `visit` with the items of [`Self::in_range`], in the same order, until it fails. The
-    /// models query their neighbors with it: plain loops are faster than the nested iterator.
+    /// Calls `visit` with the items of [`Self::in_range`], in the same order, until it fails.
     pub fn try_for_each_in_range<'a, T: Located, E>(
         &self,
         items: &'a [T],
@@ -130,22 +124,48 @@ impl NeighborhoodSearch {
         let center = self.cell_of(position);
         let offset = (radius / self.cell_size).ceil() as i32;
         let radius_squared = radius * radius;
+        let mut visit_cell = |cell: &[usize]| -> Result<(), E> {
+            for &index in cell {
+                let item = &items[index];
+                if distance_squared(item.xy(), position) <= radius_squared {
+                    visit(item)?;
+                }
+            }
+            Ok(())
+        };
 
+        if offset > Self::MAX_OFFSET_TO_WALK {
+            return self
+                .occupied_cells_in_range(center, offset)
+                .into_iter()
+                .try_for_each(visit_cell);
+        }
         for idx in center.idx.wrapping_sub(offset)..=center.idx.wrapping_add(offset) {
             for idy in center.idy.wrapping_sub(offset)..=center.idy.wrapping_add(offset) {
-                for &index in self
-                    .grid
-                    .get(&Grid2DIndex { idx, idy })
-                    .into_iter()
-                    .flatten()
-                {
-                    let item = &items[index];
-                    if distance_squared(item.xy(), position) <= radius_squared {
-                        visit(item)?;
-                    }
+                if let Some(cell) = self.grid.get(&Grid2DIndex { idx, idy }) {
+                    visit_cell(cell)?;
                 }
             }
         }
         Ok(())
+    }
+
+    /// Searches that reach further than this many cells do not look up every cell in reach, most of
+    /// which are empty: there are up to 2^64 of them.
+    const MAX_OFFSET_TO_WALK: i32 = 64;
+
+    /// The cells that hold items and are at most `offset` away from `center` along x and along y,
+    /// in the order in which a walk over all cells finds them.
+    fn occupied_cells_in_range(&self, center: Grid2DIndex, offset: i32) -> Vec<&[usize]> {
+        let reach = offset.unsigned_abs();
+        let mut cells: Vec<_> = self
+            .grid
+            .iter()
+            .filter(|(cell, _)| {
+                cell.idx.abs_diff(center.idx) <= reach && cell.idy.abs_diff(center.idy) <= reach
+            })
+            .collect();
+        cells.sort_unstable_by_key(|(cell, _)| (cell.idx, cell.idy));
+        cells.into_iter().map(|(_, items)| &**items).collect()
     }
 }

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 
 use crate::{
     agent_generations::AgentGenerations,
     agent_view::{AgentStep, AgentView},
     environment_query::EnvironmentQuery,
-    error::Result,
+    error::{Error, Result},
     generic_agent::GenericAgent,
     geometry::Geometry,
     neighborhood_search::NeighborhoodSearch,
@@ -62,7 +62,7 @@ impl OperationalDecisionSystem {
         agents: &AgentGenerations,
         next: &mut [GenericAgent],
     ) -> Result<()> {
-        let model = self.model.borrow();
+        let model = self.model("compute_next_state")?;
         let world = EnvironmentQuery::new(geometry, neighborhood_search, agents.current());
         agents.compute_next(next, |current, next| {
             let step = AgentStep::new(world, current, dt);
@@ -80,12 +80,26 @@ impl OperationalDecisionSystem {
         agents: &[GenericAgent],
     ) -> Result<()> {
         let world = EnvironmentQuery::new(geometry, neighborhood_search, agents);
-        self.model
-            .borrow()
+        self.model("check_model_constraint")?
             .check_model_constraint(agent, &AgentView::new(world, agent))
     }
 
     pub fn seed_agent_state(&self, state: &mut OperationalModelState) -> Result<()> {
-        self.model.borrow_mut().seed_agent_state(state)
+        let mut model = self
+            .model
+            .try_borrow_mut()
+            .map_err(|_| in_use("seed_agent_state"))?;
+        model.seed_agent_state(state)
     }
+
+    fn model(&self, operation: &str) -> Result<Ref<'_, Box<dyn OperationalModel>>> {
+        self.model.try_borrow().map_err(|_| in_use(operation))
+    }
+}
+
+/// Why a callback of the model cannot be called from within another one.
+fn in_use(operation: &str) -> Error {
+    Error::Internal(format!(
+        "{operation} is not allowed while the model seeds or computes a state"
+    ))
 }

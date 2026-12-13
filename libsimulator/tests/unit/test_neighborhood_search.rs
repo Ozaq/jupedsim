@@ -22,6 +22,7 @@ fn values_in_range(items: &[ValueWithPos], radius: f64) -> BTreeSet<i32> {
     neighborhood.update(items);
     neighborhood
         .in_range(items, Point::ORIGIN, radius)
+        .into_iter()
         .map(|item| item.2)
         .collect()
 }
@@ -96,6 +97,7 @@ fn order_is_by_column_row_and_then_position_in_the_slice() {
     let in_order = |items: &[ValueWithPos], neighborhood: &NeighborhoodSearch| -> Vec<i32> {
         let found: Vec<i32> = neighborhood
             .in_range(items, Point::ORIGIN, 6.0)
+            .into_iter()
             .map(|item| item.2)
             .collect();
         let mut visited = Vec::new();
@@ -115,4 +117,30 @@ fn order_is_by_column_row_and_then_position_in_the_slice() {
     assert_eq!(in_order(&items, &neighborhood), [3, 1, 4, 5, 2, 0]);
     neighborhood.update(&items);
     assert_eq!(in_order(&items, &neighborhood), [3, 1, 4, 5, 2, 0]);
+}
+
+/// Not in the C++ suite, where such a search practically does not return.
+#[test]
+fn a_search_without_limit_visits_the_same_cells_in_the_same_order() {
+    let items = [
+        ValueWithPos(400., 4., 0),
+        ValueWithPos(1., 1., 1),
+        ValueWithPos(400., -4., 2),
+        ValueWithPos(-4., 4e5, 3),
+        ValueWithPos(-1., -1., 4),
+    ];
+    let mut neighborhood = NeighborhoodSearch::new(3.0);
+    neighborhood.update(&items);
+    let found = |radius: f64| -> Vec<i32> {
+        let items = neighborhood.in_range(&items, Point::new(-1.0, 0.0), radius);
+        items.into_iter().map(|item| item.2).collect()
+    };
+    // Two cells apart, with and without looking up every cell on the way.
+    assert_eq!(found(180.0), [1, 4]);
+    assert_eq!(found(200.0), [1, 4]);
+    assert_eq!(found(402.0), [1, 4, 2, 0]);
+    for radius in [5e5, 1e9, 1e300, f64::INFINITY] {
+        assert_eq!(found(radius), [3, 1, 4, 2, 0], "{radius}");
+    }
+    assert_eq!(found(f64::NAN), []);
 }
