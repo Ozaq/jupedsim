@@ -126,3 +126,30 @@ fn the_orientation_never_vanishes_on_the_way() {
         walker.move_on_surface(&geometry, onwards * STRIDE).unwrap();
     }
 }
+
+/// Whatever the engine was asked for before, and also if that was more than it keeps.
+#[test]
+fn orientations_do_not_depend_on_earlier_targets() {
+    let geometry = from_polygon(ring(&L_SHAPE), Vec::new()).geometry;
+    let mut used = engine(&geometry);
+    let from = located(&geometry, 2.5, 0.5);
+    let targets = [(0.5, 2.5), (0.9, 1.1), (2.0, 0.9), (0.3, 0.2)];
+    let targets = targets.map(|(x, y)| located(&geometry, x, y));
+    let expected = targets.map(|to| engine(&geometry).get_orientation(&from, &to).unwrap());
+
+    for round in 0..3 {
+        for (to, expected) in targets.iter().zip(&expected) {
+            assert_eq!(used.get_orientation(&from, to).unwrap(), *expected);
+        }
+        if round == 1 {
+            used.forget_unused_targets();
+        }
+    }
+    for number in 0..15_000 {
+        let to = located(&geometry, 0.1, 0.1 + f64::from(number) * 1e-4);
+        used.get_orientation(&from, &to).unwrap();
+    }
+    for (to, expected) in targets.iter().zip(&expected) {
+        assert_eq!(used.get_orientation(&from, to).unwrap(), *expected);
+    }
+}

@@ -168,7 +168,7 @@ re-entered, like those that change the simulation. Whatever has an effect on lat
 copied: a new field of `Simulation` has to appear in `fork_with`, which the compiler checks, and a
 model has to be `Clone` without sharing anything that changes. Two things are shared: the geometry,
 and the grids, speed fields and solved destinations of the floor field, which are behind `Arc`s and
-replaced, not changed, when there is another owner. The shortest path tree is built anew.
+replaced, not changed, when there is another owner. The shortest path trees are built anew.
 
 A model written in Python is copied with `copy.deepcopy`, together with the states of all agents and
 in one call, so that references between them stay. Sharing the model would be wrong without anybody

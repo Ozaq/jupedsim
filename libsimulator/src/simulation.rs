@@ -576,6 +576,7 @@ impl Simulation {
         let _timer = self
             .timer
             .scoped_timer_and_trace("Tactical Decision System", log_level::GENERAL);
+        parts.routing_engine.forget_unused_locations();
         tactical_decision_system::run(
             &mut parts.routing_engine,
             parts.agents.current_mut(),

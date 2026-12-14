@@ -56,6 +56,11 @@ impl RoutingEngine {
         }
     }
 
+    /// Frees the memory for locations nobody was routed to since the last call.
+    pub fn forget_unused_locations(&mut self) {
+        self.shortest_path.forget_unused_targets();
+    }
+
     /// Placement of the floor field grid of `region`, see
     /// [`FloorfieldRoutingEngine::grid_info`].
     pub fn grid_info(&self, region: RegionId) -> Result<GridInfo> {

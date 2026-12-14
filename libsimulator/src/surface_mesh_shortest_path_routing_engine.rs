@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use cgal_glue::{
     ShortestPathTree,
@@ -18,23 +21,30 @@ use crate::{
 
 /// Point-to-point shortest paths along the surface.
 ///
-/// The sequence tree of the last target is kept, so asking for the same target again in a row does
-/// not rebuild it.
+/// The sequence trees of the targets are kept: building one takes 20 times as long as finding a path
+/// with it in a room with a few pillars, and thousands of times as long in a large building. Whoever
+/// asks for paths again and again calls [`Self::forget_unused_targets`] in between.
 pub struct SurfaceMeshShortestPathRoutingEngine {
     geometry: Arc<Geometry>,
     wall_clearance: f64,
-    /// The tree last built by `trace`, and its target. Never locked: a tree may not be used by
-    /// several threads at once, and the mutex lets the compiler see that it is not.
-    last_tree: Mutex<Option<(Point3, ShortestPathTree)>>,
+    /// By the coordinates of the target, as bits. Never locked: a tree may not be used by several
+    /// threads at once, and the mutex lets the compiler see that it is not.
+    trees: Mutex<BTreeMap<[u64; 3], KnownTree>>,
 }
 
-/// Without the tree, which cannot be copied. It only saves time.
+struct KnownTree {
+    tree: ShortestPathTree,
+    /// Since [`SurfaceMeshShortestPathRoutingEngine::forget_unused_targets`] was called.
+    used: bool,
+}
+
+/// Without the trees, which cannot be copied. They only save time.
 impl Clone for SurfaceMeshShortestPathRoutingEngine {
     fn clone(&self) -> Self {
         Self {
             geometry: Arc::clone(&self.geometry),
             wall_clearance: self.wall_clearance,
-            last_tree: Mutex::new(None),
+            trees: Mutex::default(),
         }
     }
 }
@@ -50,6 +60,10 @@ struct Step {
 impl SurfaceMeshShortestPathRoutingEngine {
     pub const DEFAULT_WALL_CLEARANCE: f64 = 0.2;
 
+    /// How many faces the meshes of all trees that are kept may have together. With 2 to 6 kB per face,
+    /// the trees take 300 MB at most. If there are too many, all are built again.
+    const MAX_FACES_IN_TREES: usize = 50_000;
+
     /// `wall_clearance`: how far a route is held off the wall corners it turns on.
     pub fn new(geometry: Arc<Geometry>, wall_clearance: f64) -> Result<Self> {
         if wall_clearance < 0.0 {
@@ -61,7 +75,7 @@ impl SurfaceMeshShortestPathRoutingEngine {
         Ok(Self {
             geometry,
             wall_clearance,
-            last_tree: Mutex::new(None),
+            trees: Mutex::default(),
         })
     }
 
@@ -99,32 +113,31 @@ impl SurfaceMeshShortestPathRoutingEngine {
         self.wall_clearance
     }
 
-    /// Where `p` sits on the surface. Fails naming `what` if it sits nowhere.
-    fn on_surface(&self, p: Point3, what: &str) -> Result<Point3> {
-        match self.geometry.face_below(p)? {
-            Some(below) => Ok(below.point),
-            None => Err(Error::InvalidValue(format!(
-                "GetShortestPath(): {what} does not project onto the walkable surface."
-            ))),
-        }
+    /// Frees the memory for targets nobody asked for since the last call.
+    pub fn forget_unused_targets(&mut self) {
+        let trees = self.trees.get_mut();
+        let trees = trees.unwrap_or_else(PoisonError::into_inner);
+        trees.retain(|_, known| std::mem::take(&mut known.used));
     }
 
     fn trace(&mut self, source: Point3, target: Point3) -> Result<Vec<Step>> {
-        let source = self.on_surface(source, "source")?;
-        let slot = self.last_tree.get_mut();
-        let last_tree = slot.unwrap_or_else(PoisonError::into_inner).take();
-        let last_tree = match last_tree.filter(|(last, _)| *last == target) {
-            Some(last) => last,
-            None => {
-                let below = self.on_surface(target, "target")?;
+        let source = on_surface(&self.geometry, source, "source")?;
+        let key = [target.x, target.y, target.z].map(f64::to_bits);
+        let trees = self.trees.get_mut();
+        let trees = trees.unwrap_or_else(PoisonError::into_inner);
+        let faces = (trees.len() + 1) * self.geometry.mesh().face_count();
+        if faces > Self::MAX_FACES_IN_TREES && !trees.contains_key(&key) {
+            trees.clear();
+        }
+        let KnownTree { tree, used } = match trees.entry(key) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(unknown) => {
+                let below = on_surface(&self.geometry, target, "target")?;
                 let tree = ShortestPathTree::new(self.geometry.surface(), below)?;
-                (target, tree)
+                unknown.insert(KnownTree { tree, used: true })
             }
         };
-        let slot = self.last_tree.get_mut();
-        let (_, tree) = slot
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(last_tree);
+        *used = true;
 
         let mesh = self.geometry.mesh();
         let path = tree.trace(source)?;
@@ -182,6 +195,16 @@ impl SurfaceMeshShortestPathRoutingEngine {
             },
             |location| location.position_3d(),
         ))
+    }
+}
+
+/// Where `p` sits on the surface. Fails naming `what` if it sits nowhere.
+fn on_surface(geometry: &Geometry, p: Point3, what: &str) -> Result<Point3> {
+    match geometry.face_below(p)? {
+        Some(below) => Ok(below.point),
+        None => Err(Error::InvalidValue(format!(
+            "GetShortestPath(): {what} does not project onto the walkable surface."
+        ))),
     }
 }
 
