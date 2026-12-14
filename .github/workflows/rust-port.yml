@@ -257,11 +257,13 @@ jobs:
         run: |
           export PYTHONPATH="$PWD/site-rust"
           python rust/scripts/rust_port/golden.py record --out rust.npz
+          python rust/scripts/rust_port/golden.py record --worker-count 4 --out rust-workers.npz
       - name: Compare
         run: |
           export PYTHONPATH="$PWD/site-rust"
           python rust/scripts/rust_port/golden.py compare cpp.npz rust.npz --timings || true
           python rust/scripts/rust_port/check_parity.py cpp.npz rust.npz
+          python rust/scripts/rust_port/check_parity.py cpp.npz rust-workers.npz
       - name: Walls that agents see through (C10)
         run: |
           PYTHONPATH="$PWD/site-cpp" python rust/scripts/rust_port/see_through_walls.py
