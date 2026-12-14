@@ -73,16 +73,17 @@ impl AgentGenerations {
         result
     }
 
-    /// The next generation, as a copy of the current one. Until the step is finished or abandoned
-    /// there is no previous generation.
+    /// Room for the next generation: as many agents as there are now, whatever they are. Until the
+    /// step is finished or abandoned there is no previous generation.
     pub fn take_next(&mut self) -> Vec<GenericAgent> {
         let mut next = std::mem::take(&mut self.previous);
-        next.clone_from(&self.current);
+        next.truncate(self.current.len());
+        next.extend_from_slice(&self.current[next.len()..]);
         next
     }
 
-    /// Calls `compute_next` with each current agent and the same agent in `next`, which has to
-    /// come from [`Self::take_next`].
+    /// Calls `compute_next` with each current agent and a copy of it, the same agent in `next`, which
+    /// has to come from [`Self::take_next`].
     pub fn compute_next(
         &self,
         next: &mut [GenericAgent],
@@ -92,7 +93,10 @@ impl AgentGenerations {
         self.current
             .iter()
             .zip(next)
-            .try_for_each(|(current, next)| compute_next(current, next))
+            .try_for_each(|(current, next)| {
+                next.clone_from(current);
+                compute_next(current, next)
+            })
     }
 
     /// [`Self::compute_next`] with the help of `workers`, see [`Workers::try_for_each`]. The outcome is
@@ -107,6 +111,7 @@ impl AgentGenerations {
         debug_assert_eq!(self.current.len(), next.len());
         workers.try_for_each("Step Agents", next, |index, next| {
             let current = &self.current[index];
+            next.clone_from(current);
             compute_next(current, next)
         })
     }
