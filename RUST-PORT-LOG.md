@@ -442,3 +442,18 @@ glue, and CGAL without its mutex were all reported. Not covered: the bindings.
 CI: the comparison of random simulations twice lost its machine. The C++ takes over 1 GB within seconds when it hangs (C13);
 its memory is limited now.
 
+**P3, the rest of an iteration** (opus, 65 min). Per the agent, on a machine that was not quiet:
+
+- Floor field solver: sweeps only rows that can still change. A row whose last sweep changed nothing and whose neighbors have not changed since
+  would not change now either, so the result is the same. 0.4 to 0.6 of the time on one thread; several targets are solved by several
+  workers: 16 targets in a hall of 200 m 1200 to 192 ms with 4 workers.
+- Steered agents: only the path tree of the last location was kept, as in the C++, so with several locations it was built anew for almost
+  every agent and step. All are kept now, at most about 300 MB: 1000 agents to 1000 places 39 to 2.6 ms per iteration.
+- The neighborhood grid sorts only the agents that changed their cell.
+- Workers also look up the directions. Whole iteration of the light model with 4 workers against none: 2.7 times as fast with 1000
+  agents (2.3 before), 3.5 with 20,000 (2.3 before).
+- Left: steered agents on workers (CGAL's path trees may not be shared), the first solve in `add_agent`, the records of reached targets.
+
+Checked by the main session: the diffs of solver, grid, tactical step and trees; golden scenarios with 0, 4 and 8 workers; 426 new
+random simulations against the C++ (185,650 results), recorded until the C++ hung or the time limit of two minutes; all tests.
+
