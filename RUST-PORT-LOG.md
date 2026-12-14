@@ -434,3 +434,11 @@ while two other threads read and forked them: all as without threads, bit for bi
 Known and accepted: lists of reached targets read by another thread during an iteration may be empty; `add_agent` keeps
 the GIL; free-threaded Python is untested.
 
+**P4, thread sanitizer** (sonnet, 55 min). `scripts/ci/tsan.sh` and a CI job run the simulator's unit tests and the tests of
+the mesh with Rust, its standard library and the C++ glue instrumented. New tests let several threads be the first to use a
+mesh, which is when CGAL builds its search tree. No race found. The setup finds races: a counter without a lock in Rust, one in the
+glue, and CGAL without its mutex were all reported. Not covered: the bindings.
+
+CI: the comparison of random simulations twice lost its machine. The C++ takes over 1 GB within seconds when it hangs (C13);
+its memory is limited now.
+

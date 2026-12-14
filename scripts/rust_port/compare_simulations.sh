@@ -20,8 +20,12 @@ export JPS_SIMULATION_VECTORS=$work/vectors
 cd "$here/../.."
 
 while [ "$first" -lt "$end" ]; do
-    timeout 300 "$here/simulation_vectors.sh" "$build" "$work/vectors" "$first" $((end - first)) \
-        20 60 20 2> "$work/errors" || echo "The C++ failed or hung."
+    # When it hangs it also takes all memory it can get, which once ended the whole CI runner.
+    (
+        ulimit -v 4000000
+        timeout 300 "$here/simulation_vectors.sh" "$build" "$work/vectors" "$first" $((end - first)) \
+            20 60 20 2> "$work/errors"
+    ) || echo "The C++ failed or hung."
     # It may have been stopped within a line.
     if [ -n "$(tail -c 1 "$work/vectors")" ]; then
         sed -i '$d' "$work/vectors"
