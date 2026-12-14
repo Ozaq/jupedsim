@@ -201,12 +201,27 @@ class Simulation:
         A custom model and the states of its agents are copied with
         :func:`copy.deepcopy`, see :class:`~jupedsim.CustomOperationalModel`.
 
+        The copy of an instance of a subclass is of that class, too, but ``__init__`` is
+        not called, and attributes that the subclass added are missing. Copy them in a
+        ``fork()`` of its own:
+
+        .. code:: python
+
+            class CountingSimulation(jps.Simulation):
+                def fork(self):
+                    fork = super().fork()
+                    fork.counts = dict(self.counts)
+                    return fork
+
         Returns:
             The copy.
 
         Raises:
-            SimulationError: if the simulation is closed or iterates, i.e. when called
-                by a model, or if a custom model cannot be copied.
+            SimulationError: if the simulation is closed, or if a custom model cannot
+                be copied. Also while the simulation runs Python code of yours, e.g.
+                a custom model or a callback for log messages: if that code calls
+                ``fork()``, or if another thread does in the meantime. See
+                :meth:`iterate`.
         """
         fork = type(self).__new__(type(self))
 
@@ -657,12 +672,19 @@ class Simulation:
 
         Other Python threads run meanwhile, so that several simulations can run in
         threads of one process. If one of them uses this simulation, it waits for the end
-        of the current iteration.
+        of the current iteration. Only while the simulation runs Python code of yours, e.g.
+        a custom model or a callback for log messages, it does not wait: it can read then,
+        and what would change the simulation raises a SimulationError, as it does if that
+        code calls it. The same holds for a custom model that :meth:`fork` copies.
 
         Ctrl+C takes effect after the current iteration.
 
         Args:
             count: Number of iterations to advance
+
+        Raises:
+            SimulationError: e.g. ``iterate is not allowed while iterate is running``, if
+                called by a custom model, or by another thread while that runs.
         """
         # Before the writer and the records are touched: called from a model
         # callback, iterate is rejected and must leave them as they are.

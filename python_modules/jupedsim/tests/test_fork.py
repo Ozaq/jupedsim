@@ -238,6 +238,27 @@ def test_records_point_to_the_fork(world):
     assert len(fork.reached_targets()) <= 1
 
 
+def test_a_subclass_copies_its_own_attributes(u_stair_geometry):
+    class Plain(jps.Simulation):
+        counts = None
+
+    class Counting(Plain):
+        def fork(self):
+            fork = super().fork()
+            fork.counts = dict(self.counts)
+            return fork
+
+    for kind, counts in ((Plain, None), (Counting, {"a": 1})):
+        sim = kind(
+            model=jps.CollisionFreeSpeedModel(), geometry=u_stair_geometry
+        )
+        sim.counts = {"a": 1}
+        fork = sim.fork()
+        assert type(fork) is kind
+        assert fork.counts == counts
+        assert fork.counts is not sim.counts
+
+
 def test_the_timer_starts_at_zero(u_stair_geometry):
     world = _World(
         u_stair_geometry, jps.CollisionFreeSpeedModel(), timer_log_level=2
