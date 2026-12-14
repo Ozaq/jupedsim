@@ -55,6 +55,29 @@ jobs:
       - name: Tests with checks
         run: cargo test --profile checked --workspace --locked --no-fail-fast
 
+  # Several threads step the agents, and share one mesh of CGAL on the strength of a mutex in CGAL
+  # that nothing in Rust can check. So the C++ glue is built with the sanitizer, too.
+  tsan:
+    name: Thread sanitizer
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # Pinned: what -Zsanitizer and -Zbuild-std need changes from one nightly to the next.
+      TOOLCHAIN: nightly-2026-12-10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+          components: rust-src
+      # The sanitizer maps memory at fixed addresses, and stops if randomisation has taken them.
+      - name: Less address space randomisation
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: Tests with the thread sanitizer
+        run: scripts/ci/tsan.sh
+
   deny:
     name: Licences and advisories (${{ matrix.checks }})
     runs-on: ubuntu-latest

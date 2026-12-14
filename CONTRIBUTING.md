@@ -38,6 +38,8 @@ PROPTEST_CASES=200000 PROPTEST_RNG_SEED=$RANDOM cargo test --release -p floorfie
 
 A failure prints the smallest input found. Tests that stay `#[ignore]`d show a bug that is known.
 
+On Linux with clang, `scripts/ci/tsan.sh` runs the tests that use threads under the thread sanitizer, C++ glue included. It needs a nightly toolchain with `rust-src` (`rustup toolchain install nightly -c rust-src`; `TOOLCHAIN=nightly-2026-12-10 scripts/ci/tsan.sh` picks the one of the CI), and compiles the standard library and CGAL anew, which takes a few minutes.
+
 ## How to change an operational model
 
 A model is a folder in [`libsimulator/src/operational_models`](libsimulator/src/operational_models).
