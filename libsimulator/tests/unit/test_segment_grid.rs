@@ -79,3 +79,15 @@ fn intersects_any_detects_a_way_that_ends_on_a_long_wall() {
         assert!(grid.intersects_any(edge(way, on_wall)), "{end:?}");
     }
 }
+
+/// The slope of such a way is infinite, although it is not vertical.
+#[test]
+fn intersects_any_detects_a_wall_across_a_way_that_is_almost_vertical() {
+    let grid = SegmentGrid::new(vec![edge((-24., -8.), (28., -4.))]);
+    for width in [0., 5e-324, 1e-300, 1e-20, 1e-6] {
+        for start in [-width, width] {
+            let way = edge((start, -32.), (0., 4.));
+            assert!(grid.intersects_any(way), "{start}");
+        }
+    }
+}

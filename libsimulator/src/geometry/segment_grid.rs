@@ -75,7 +75,8 @@ fn any_cell(segment: LineSegment, bounds: &Aabb, mut predicate: impl FnMut(Cell)
 
     let columns = cells(max(left.x, bounds.xmin), min(right.x, bounds.xmax));
     let rows = cells(max(bottom, bounds.ymin), min(top, bounds.ymax));
-    let is_vertical = left.x == right.x;
+    // Not `==`: the slope of a way that is almost vertical can be too large for a number.
+    let is_vertical = right.x - left.x < MARGIN;
     let has_few_rows = *rows.end() <= rows.start().saturating_add(1);
     if is_vertical || has_few_rows {
         // The box around the segment has hardly more cells than the segment.
