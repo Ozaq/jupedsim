@@ -16,7 +16,7 @@ use simulator::{
     agent_generations::AgentGenerations,
     floorfield_routing_engine::FloorfieldOptions,
     generic_agent::GenericAgent,
-    geometry::{Geometry, RegionId},
+    geometry::{AreaPiece, Geometry, RegionId},
     kernel::Point,
     log_error, log_warning,
     logger::{self, Level},
@@ -28,15 +28,21 @@ use simulator::{
         OperationalModel, OperationalModelState, SocialForceModel, SocialForceModelState,
         WarpDriverModel, WarpDriverModelState, WarpDriverParameters,
     },
+    route::RouteId,
+    routing_engine::RoutingEngine,
+    routing_target::RoutingTarget,
     simulation::Simulation,
+    stage::StageId,
+    tactical_decision_system,
     workers::{Workers, process_was_forked},
 };
 
 use crate::{
-    geometry_fixtures::rectangle,
+    geometry_fixtures::{rectangle, rectangle_points},
     hooked_model::{Hook, HookedModel, clear_hooks, set_hook},
     simulation_fixtures::{InARoom, at, fails_with, model, route_to},
     test_logger,
+    test_simulation::{IN_THE_SLIT, room_with_a_slit},
 };
 
 /// 60 agents side by side; [`number`] tells which is which.
@@ -394,6 +400,66 @@ fn all_models_walk_the_same_with_any_number_of_workers() {
         for worker_count in [1, 3, 8] {
             let together = walk(&room.geometry, model(), state, worker_count);
             assert!(together == alone, "{} differs", model().model_type());
+        }
+    }
+}
+
+/// To several targets, none of them solved yet, and some agents are steered. Also if one of them
+/// stands where nothing leads from: it fails, and those after it keep the orientation they had.
+#[test]
+fn agents_are_routed_the_same_with_any_number_of_workers() {
+    let room = room_with_a_slit();
+    let options = FloorfieldOptions::default();
+    let mut engine = RoutingEngine::new(Arc::clone(&room.geometry), options).unwrap();
+    let at = |(x, y)| {
+        let location = room.geometry.get_location(Point::new(x, y), room.room_id);
+        location.unwrap()
+    };
+    let mut targets = vec![RoutingTarget::Location(at((4.5, 1.0)))];
+    for number in 0..4 {
+        let corner = (f64::from(number) + 0.5, 4.0 - f64::from(number));
+        let piece = AreaPiece {
+            polygon: rectangle_points(corner, (corner.0 + 0.5, corner.1 + 0.5)),
+            region_id: room.room_id,
+        };
+        targets.push(RoutingTarget::Stage {
+            route_id: RouteId::unique(),
+            stage_id: StageId::unique(),
+            destination: engine.register_destination(&[piece]).unwrap(),
+        });
+    }
+    let mut agents = Vec::new();
+    for number in 0..4000_u32 {
+        let here = at((
+            0.2 + f64::from(number % 97) * 0.045,
+            0.3 + f64::from(number % 89) * 0.048,
+        ));
+        let state = CollisionFreeSpeedModelTordeux2016State::default();
+        let mut agent = GenericAgent::new(here, state);
+        agent.current_target = targets[number as usize % targets.len()];
+        agents.push(agent);
+    }
+
+    let route = |agents: &[GenericAgent], worker_count: usize| {
+        let mut agents = agents.to_vec();
+        let workers = Workers::new(worker_count).unwrap();
+        let routed = tactical_decision_system::run(&mut engine.clone(), &mut agents, &workers);
+        let orientations: Vec<_> = agents
+            .iter()
+            .map(|agent| agent.route_orientation)
+            .map(|towards| (towards.x.to_bits(), towards.y.to_bits()))
+            .collect();
+        (orientations, routed.err().map(|error| error.to_string()))
+    };
+    for stuck in [None, Some(2001)] {
+        if let Some(stuck) = stuck {
+            agents[stuck].location = at(IN_THE_SLIT);
+        }
+        let alone = route(&agents, 0);
+        assert_eq!(alone.1.is_some(), stuck.is_some());
+        for worker_count in [1, 3, 8] {
+            let together = route(&agents, worker_count);
+            assert!(together == alone, "{worker_count} workers");
         }
     }
 }

@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -36,7 +36,7 @@ use crate::{
     tactical_decision_system,
     timing::Timer,
     tracing,
-    workers::Workers,
+    workers::{Workers, lock},
 };
 
 /// Log levels of the timer probes.
@@ -111,12 +111,6 @@ impl Drop for ReentrancyGuard<'_> {
     }
 }
 
-/// Locks `mutex`. What the simulation keeps in one is always valid, so it does not matter whether
-/// somebody panicked while holding it.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 fn still_running(running: &str, operation: &str) -> Error {
     Error::Simulation(format!(
         "{operation} is not allowed while {running} is running"
@@ -183,7 +177,7 @@ impl Parts<'_> {
         debug_assert!(self.agents.is_sorted_by_id());
         self.record_reached(added, time)?;
         let added = &mut self.agents.current_mut()[added..];
-        tactical_decision_system::run(&mut self.routing_engine, added)?;
+        tactical_decision_system::run(&mut self.routing_engine, added, &Workers::none())?;
         Ok(id)
     }
 
@@ -582,7 +576,11 @@ impl Simulation {
         let _timer = self
             .timer
             .scoped_timer_and_trace("Tactical Decision System", log_level::GENERAL);
-        tactical_decision_system::run(&mut parts.routing_engine, parts.agents.current_mut())
+        tactical_decision_system::run(
+            &mut parts.routing_engine,
+            parts.agents.current_mut(),
+            self.operational_decision_system.workers(),
+        )
     }
 
     /// Lets the model move all agents. If it fails, they stay as they are.
