@@ -18,15 +18,18 @@ pub fn run(
     agents: &mut [GenericAgent],
     workers: &Workers,
 ) -> Result<()> {
-    let known = if workers.count() > 0 {
-        look_up_together(&routing_engine.floorfield, agents, workers)?
-    } else {
-        Vec::new()
-    };
-    for (index, agent) in agents.iter_mut().enumerate() {
-        agent.route_orientation = match known.get(index) {
-            Some(Some(orientation)) => *orientation,
-            _ => routing_engine.get_orientation(&agent.location, &agent.current_target)?,
+    if workers.count() == 0 {
+        for agent in agents {
+            agent.route_orientation =
+                routing_engine.get_orientation(&agent.location, &agent.current_target)?;
+        }
+        return Ok(());
+    }
+    let known = look_up_together(&routing_engine.floorfield, agents, workers)?;
+    for (agent, orientation) in agents.iter_mut().zip(known) {
+        agent.route_orientation = match orientation {
+            Some(orientation) => orientation,
+            None => routing_engine.get_orientation(&agent.location, &agent.current_target)?,
         };
     }
     Ok(())
