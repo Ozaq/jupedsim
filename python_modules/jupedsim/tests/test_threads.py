@@ -19,6 +19,8 @@ import jupedsim as jps
 import pytest
 import shapely
 
+leave_all_to_workers = jps.pyjupedsim._leave_all_to_workers
+
 MODELS = {
     jps.CollisionFreeSpeedModelTordeux2016: jps.CollisionFreeSpeedModelTordeux2016State,
     jps.CollisionFreeSpeedModel: jps.CollisionFreeSpeedModelState,
@@ -97,6 +99,22 @@ def frequent_thread_switches():
 
 
 @pytest.fixture
+def all_to_workers():
+    """Workers do all they can do, if there are any. Without this, it depends on
+    the machine and what else it does whether they get to do anything."""
+    leave_all_to_workers(True)
+    yield
+    leave_all_to_workers(False)
+
+
+@pytest.fixture(params=["divided as usual", "all to workers"])
+def division(request):
+    """Runs the test for both ways to divide the work."""
+    if request.param == "all to workers":
+        request.getfixturevalue("all_to_workers")
+
+
+@pytest.fixture
 def warning_callback():
     """Sets the callback, only for the test."""
     yield jps.set_warning_callback
@@ -130,6 +148,23 @@ def test_the_worker_count_can_be_read():
         sim.worker_count
 
 
+@pytest.mark.usefixtures("all_to_workers")
+def test_workers_can_be_made_to_do_all_work(tmp_path):
+    """What the other tests that ask for it rely on."""
+    crowd = Crowd(jps.CollisionFreeSpeedModel(), agents=3, worker_count=2)
+    trace = tmp_path / "trace"
+    jps.enable_tracing()
+    crowd.sim.iterate()
+    jps.dump_traces(str(trace))
+    content = trace.read_bytes()
+    for worker in (b"jupedsim-worker-0", b"jupedsim-worker-1"):
+        assert worker in content
+    for step in (b"Route Agents", b"Step Agents"):
+        # One event on each worker and none on this thread.
+        assert content.count(step) == 2
+
+
+@pytest.mark.usefixtures("division")
 def test_a_fork_has_as_many_workers():
     crowd = Crowd(jps.SocialForceModel(), worker_count=3)
     fork = crowd.sim.fork()
@@ -138,6 +173,47 @@ def test_a_fork_has_as_many_workers():
     crowd.sim.iterate(10)
     expected = crowd.sim.agent_locations()[1].tolist()
     assert fork.agent_locations()[1].tolist() == expected
+
+
+@pytest.mark.usefixtures("division")
+def test_forks_go_on_with_workers_as_one_would_without():
+    """The forks and the original go on at the same time, with the same
+    workers."""
+
+    def begin(worker_count):
+        crowd = Crowd(
+            jps.AnticipationVelocityModel(), dt=0.05, worker_count=worker_count
+        )
+        crowd.sim.iterate(20)
+        return crowd.sim
+
+    def go_on(sim, speed):
+        region = sim.geometry.region(0)
+        (target,) = sim.targets()
+        # Every fork has to solve a floor field of its own.
+        values = sim.default_speed_fields()[region].values * speed
+        values[: len(values) // 2] *= speed
+        sim.set_custom_speed_field(target, region, values)
+        seen = []
+        for _ in range(40):
+            sim.iterate()
+            reached = [(r.time, r.location.xy) for r in sim.reached_targets()]
+            seen.append((sim.agent_locations()[1].tolist(), reached))
+        return seen
+
+    speeds = [1.0, 0.9, 0.7, 0.5]
+    alone = {speed: go_on(begin(0), speed) for speed in speeds}
+    assert alone[1.0] != alone[0.5]
+
+    together = {}
+
+    def walk(sim, speed):
+        together[speed] = go_on(sim, speed)
+
+    sim = begin(3)
+    sims = [sim, *(sim.fork() for _ in speeds[1:])]
+    finish(*(run_in_thread(walk, *each) for each in zip(sims, speeds)))
+    assert together == alone
 
 
 @pytest.mark.parametrize(
@@ -155,6 +231,7 @@ def test_worker_counts_are_checked(worker_count, error, message):
 
 
 @ALL_MODELS
+@pytest.mark.usefixtures("division")
 def test_results_do_not_depend_on_the_worker_count(model):
     def walk(worker_count):
         crowd = Crowd(model(), MODELS[model], worker_count=worker_count)
@@ -211,6 +288,42 @@ assert walk(4) == walk(0)
 print("same")
 """
     assert run_program(code) == "same\n"
+    assert run_program("leave_all_to_workers(True)\n" + code) == "same\n"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="files have no size limit there"
+)
+def test_workers_do_not_report_that_a_trace_cannot_be_written():
+    """They would wait for the GIL, which the thread that waits for them has if
+    the model is written in Python. In a program of its own, which can be ended."""
+    code = """
+import resource
+
+leave_all_to_workers(True)
+crowd = Crowd(Walkers(), dict, agents=3, worker_count=2)
+reports = []
+jps.set_error_callback(
+    lambda message: reports.append((threading.get_ident(), message))
+)
+_, hard_limit = resource.getrlimit(resource.RLIMIT_FSIZE)
+resource.setrlimit(resource.RLIMIT_FSIZE, (4096, hard_limit))
+for k in range(80):
+    jps.enable_tracing()
+    # So that writing fails at another point of the iteration each time.
+    for _ in range(k):
+        jps.start_trace_event("x")
+        jps.end_trace_event()
+    for _ in range(20):
+        crowd.sim.iterate()
+    jps.disable_tracing()
+    ((thread, message),) = reports
+    assert thread == threading.get_ident()
+    assert message.startswith("Failed to write Perfetto trace to: ")
+    reports.clear()
+print("reported")
+"""
+    assert run_program(code) == "reported\n"
 
 
 def log_once_per_agent_and_step(crowd):
@@ -219,6 +332,7 @@ def log_once_per_agent_and_step(crowd):
         agent.state.reaction_time = (k + 1) * 1e-40
 
 
+@pytest.mark.usefixtures("division")
 def test_messages_do_not_depend_on_the_worker_count(warning_callback):
     def walk(worker_count):
         messages = []
@@ -238,6 +352,7 @@ def test_messages_do_not_depend_on_the_worker_count(warning_callback):
     assert walk(4) == alone
 
 
+@pytest.mark.usefixtures("division")
 def test_errors_do_not_depend_on_the_worker_count(warning_callback):
     def fail(worker_count):
         messages = []
@@ -259,6 +374,7 @@ def test_errors_do_not_depend_on_the_worker_count(warning_callback):
         assert fail(4) == alone
 
 
+@pytest.mark.usefixtures("division")
 def test_an_exception_of_a_callback_does_not_depend_on_the_worker_count(
     warning_callback,
 ):
@@ -328,6 +444,7 @@ def test_a_busy_thread_takes_no_more_than_its_share():
 
 
 @ALL_MODELS
+@pytest.mark.usefixtures("division")
 def test_simulations_in_threads_do_the_same_as_one_by_one(model):
     def walk(worker_count, results):
         crowd = Crowd(model(), MODELS[model], worker_count=worker_count)
@@ -342,7 +459,7 @@ def test_simulations_in_threads_do_the_same_as_one_by_one(model):
     assert all(result == results[0] for result in results)
 
 
-@pytest.mark.usefixtures("frequent_thread_switches")
+@pytest.mark.usefixtures("frequent_thread_switches", "all_to_workers")
 @pytest.mark.parametrize("worker_count", [0, 2])
 def test_threads_wait_for_an_iteration_to_end(worker_count):
     """Whatever they do: without callbacks, there are no errors."""
@@ -433,6 +550,7 @@ def test_a_model_can_wait_for_a_thread_that_uses_the_simulation():
     assert outcomes == [OUTCOMES_DURING_AN_ITERATION] * 3
 
 
+@pytest.mark.usefixtures("all_to_workers")
 @pytest.mark.parametrize("worker_count", [0, 2])
 def test_a_log_callback_can_wait_for_a_thread_that_uses_the_simulation(
     worker_count, warning_callback
@@ -508,6 +626,7 @@ def test_dropped_states_can_use_the_simulation():
     }
 
 
+@pytest.mark.usefixtures("division")
 @pytest.mark.parametrize("worker_count", [0, 2])
 def test_a_simulation_may_be_dropped_in_a_callback(
     worker_count, warning_callback

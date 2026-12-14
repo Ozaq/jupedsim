@@ -22,7 +22,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use crate::{error::Result, log_error};
+use crate::{error::Result, log_error, logger};
 
 /// Where an event comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +184,17 @@ impl Session {
     }
 }
 
+/// Logs that writing failed, unless that is done. While the messages of this thread are kept back, it is
+/// left to the next event of another thread, or of this one afterwards, or to the end of the session: what
+/// is kept back may get dropped, and whoever hands it on takes it for a message of the simulation.
+fn report_failure_of(mut guard: MutexGuard<'_, Option<Session>>) {
+    if !logger::is_capturing() {
+        let failure = guard.as_mut().and_then(Session::take_failure);
+        drop(guard);
+        report_failure(failure);
+    }
+}
+
 fn report_failure(path: Option<PathBuf>) {
     if let Some(path) = path {
         // Nobody who could handle it: a callback that fails does not stop the traced code.
@@ -199,12 +210,11 @@ pub fn enable() {
         return;
     }
     EPOCH.get_or_init(Instant::now);
-    let mut session = Session::new(LAST_SESSION_ID.fetch_add(1, Ordering::Relaxed) + 1);
-    let failure = session.take_failure();
-    *guard = Some(session);
+    *guard = Some(Session::new(
+        LAST_SESSION_ID.fetch_add(1, Ordering::Relaxed) + 1,
+    ));
     ENABLED.store(true, Ordering::Release);
-    drop(guard);
-    report_failure(failure);
+    report_failure_of(guard);
 }
 
 /// Ends the tracing session and discards its trace.
@@ -214,6 +224,7 @@ pub fn disable() {
     if let Some(mut session) = session {
         session.finish();
         let _ = fs::remove_file(&session.temp_path);
+        report_failure(session.take_failure());
     }
 }
 
@@ -234,6 +245,7 @@ pub fn dump_and_reset(filename: &str) -> Result<()> {
     if filename.is_empty() || !complete {
         let _ = fs::remove_file(&session.temp_path);
     }
+    report_failure(session.take_failure());
     if filename.is_empty() {
         return Ok(());
     }
@@ -263,9 +275,7 @@ fn begin(category: Category, name: &str) -> Option<u64> {
     local.depth += 1;
     LOCAL.set(Some(local));
     let id = session.id;
-    let failure = session.take_failure();
-    drop(guard);
-    report_failure(failure);
+    report_failure_of(guard);
     Some(id)
 }
 
@@ -292,9 +302,7 @@ fn end(only_session: Option<u64>) {
     session.record_end(local.thread);
     local.depth -= 1;
     LOCAL.set(Some(local));
-    let failure = session.take_failure();
-    drop(guard);
-    report_failure(failure);
+    report_failure_of(guard);
 }
 
 /// Begins an event on the calling thread. It lasts until the matching [`end_event`]; events nest.
@@ -529,7 +537,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::logger::{self, Level};
+    use crate::{
+        logger::{self, Level},
+        workers::Workers,
+    };
 
     use super::exclusive;
 
@@ -1054,6 +1065,38 @@ mod tests {
             errors[1],
             format!("Failed to save Perfetto trace to: {}", file.display())
         );
+    }
+
+    /// Workers must not call callbacks. The calling thread does, with its next event or, if there is
+    /// none, when the session ends.
+    #[test]
+    fn a_write_failure_on_a_worker_is_logged_by_the_calling_thread() {
+        let _lock = exclusive();
+        let logged_by = Arc::new(Mutex::new(Vec::new()));
+        logger::set_callback(Level::Error, {
+            let logged_by = Arc::clone(&logged_by);
+            move |message| {
+                if message.starts_with("Failed to write Perfetto trace to: ") {
+                    logged_by.lock().unwrap().push(std::thread::current().id());
+                }
+                Ok(())
+            }
+        });
+        let next_event = || drop(event("next"));
+        let dump_nothing = || dump_and_reset("").unwrap();
+        for learn in [&next_event as &dyn Fn(), &disable, &dump_nothing] {
+            enable();
+            break_writer();
+            let workers = Workers::new(2).unwrap();
+            let work = || drop(event("lost"));
+            workers.work_together(2, work).unwrap();
+            assert!(logged_by.lock().unwrap().is_empty());
+            learn();
+            let logged_by = std::mem::take(&mut *logged_by.lock().unwrap());
+            assert_eq!(logged_by, [std::thread::current().id()]);
+            disable();
+        }
+        logger::clear_callback(Level::Error);
     }
 
     #[test]

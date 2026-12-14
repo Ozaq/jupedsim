@@ -6,7 +6,11 @@ use std::{
     collections::HashSet,
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Barrier, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, RecvTimeoutError},
+    },
     thread,
     time::Duration,
 };
@@ -121,7 +125,8 @@ fn same_with_workers(
     };
 
     let (_, alone) = run(None);
-    for count in [1, 3, 8] {
+    // No other test uses these: the workers of one number help one test at a time.
+    for count in [2, 4, 7] {
         let (threads, together) = run(Some(&Workers::new(count).unwrap()));
         assert!((2..=count + 1).contains(&threads), "{threads} threads");
         assert_eq!(together, alone, "{count} workers");
@@ -221,7 +226,7 @@ fn a_callback_set_by_a_callback_gets_the_messages_after_that() {
 fn a_panic_gets_to_the_caller() {
     let room = rectangle((-1., -1.), (20., 1.));
     let agents = agents(&room.geometry);
-    let workers = Workers::new(3).unwrap();
+    let workers = Workers::new(10).unwrap();
     let mut next = agents.current().to_vec();
     let mut step = |panics_at: usize| {
         let step = |current: &GenericAgent, _: &mut GenericAgent| {
@@ -238,6 +243,77 @@ fn a_panic_gets_to_the_caller() {
     assert!(message.contains("a bug"), "{message}");
     // The workers survive it.
     step(1000).unwrap().unwrap();
+
+    let panic = || workers.work_together(3, || panic!("a bug"));
+    catch_unwind(AssertUnwindSafe(panic)).unwrap_err();
+    assert!(!logger::is_capturing());
+    let calls = AtomicUsize::new(0);
+    let call = || {
+        calls.fetch_add(1, Ordering::Relaxed);
+    };
+    workers.work_together(3, call).unwrap();
+    assert_eq!(calls.into_inner(), 4);
+}
+
+#[test]
+fn what_workers_log_is_handed_on_by_the_calling_thread() {
+    let _lock = test_logger::exclusive();
+    let logged_by = Arc::new(Mutex::new(Vec::new()));
+    logger::set_callback(Level::Warning, {
+        let logged_by = Arc::clone(&logged_by);
+        move |message| {
+            if message == "at work" {
+                logged_by.lock().unwrap().push(thread::current().id());
+            }
+            Ok(())
+        }
+    });
+    let workers = Workers::new(9).unwrap();
+    let work = || log_warning!("at work").unwrap();
+    workers.work_together(3, work).unwrap();
+    logger::clear_callback(Level::Warning);
+    assert_eq!(*logged_by.lock().unwrap(), [thread::current().id(); 4]);
+}
+
+/// Waiting for the workers would be a wait for whatever they do for somebody else.
+#[test]
+fn whoever_finds_the_workers_taken_works_alone() {
+    let count = 11;
+    let (done, until_done) = mpsc::channel::<()>();
+    let until_done = Mutex::new(until_done);
+    let at_work = Barrier::new(count + 2);
+    let wait = || {
+        at_work.wait();
+        let until_done = until_done.lock().unwrap();
+        let waited = until_done.recv_timeout(Duration::from_secs(5));
+        assert_eq!(waited, Err(RecvTimeoutError::Disconnected), "nobody waits");
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| Workers::new(count).unwrap().work_together(count, wait));
+        at_work.wait();
+
+        let workers = Workers::new(count).unwrap();
+        let threads = Mutex::new(Vec::new());
+        let here = || threads.lock().unwrap().push(thread::current().id());
+        workers.work_together(count, here).unwrap();
+        let mut items = [(); 20];
+        let each = |_, _: &mut ()| {
+            work();
+            here();
+            Ok(())
+        };
+        workers.try_for_each("test", &mut items, each).unwrap();
+        drop(done);
+        assert_eq!(*threads.lock().unwrap(), [thread::current().id(); 21]);
+    });
+    // They are free again.
+    let workers = Workers::new(count).unwrap();
+    let calls = AtomicUsize::new(0);
+    let call = || {
+        calls.fetch_add(1, Ordering::Relaxed);
+    };
+    workers.work_together(count, call).unwrap();
+    assert_eq!(calls.into_inner(), count + 1);
 }
 
 #[test]

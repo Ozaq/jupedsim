@@ -18,6 +18,7 @@ use simulator::{
     simulation::Simulation,
     stage::{StageId, StageKind},
     stage_description::{StageArea, StageDescription},
+    workers,
 };
 
 use crate::{
@@ -612,6 +613,14 @@ fn log_level(level: usize) -> i32 {
     level.try_into().unwrap_or(i32::MAX)
 }
 
+/// For tests, see `simulator::workers::leave_all_to_workers`.
+#[pyfunction]
+#[pyo3(signature = (all, /))]
+fn _leave_all_to_workers(all: bool) {
+    workers::leave_all_to_workers(all);
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(_leave_all_to_workers, m)?)?;
     add_class::<PySimulation>(m, &[])
 }

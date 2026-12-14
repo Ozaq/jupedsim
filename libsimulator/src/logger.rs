@@ -11,6 +11,7 @@
 use std::{
     cell::RefCell,
     fmt,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     sync::{Arc, PoisonError, RwLock},
 };
 
@@ -75,20 +76,26 @@ thread_local! {
 
 /// Runs `f` and returns, with its result, what it logged on this thread, instead of handing that to the
 /// callbacks. Agents stepped by several threads log like this: their messages are handed on
-/// afterwards, in the order of the agents and by the thread that called the simulator. `f` must not
-/// panic.
+/// afterwards, in the order of the agents and by the thread that called the simulator.
 ///
-/// Keeps every message, also if its level has no callback: a callback may set others.
+/// Keeps every message, also if its level has no callback: a callback may set others. If `f` panics, the
+/// messages are lost.
 pub fn capture<R>(f: impl FnOnce() -> R) -> (R, Vec<Message>) {
     let outer = CAPTURED.replace(Some(Vec::new()));
-    let result = f();
+    let result = catch_unwind(AssertUnwindSafe(f));
     let captured = CAPTURED.replace(outer);
+    let result = result.unwrap_or_else(|panic| resume_unwind(panic));
     (result, captured.unwrap_or_default())
+}
+
+/// Whether the thread runs [`capture`].
+pub fn is_capturing() -> bool {
+    CAPTURED.with_borrow(Option::is_some)
 }
 
 /// Hands a message to the callback of `level`, and fails if that does. Use the macros instead.
 pub fn log(level: Level, message: fmt::Arguments<'_>) -> Result<()> {
-    if CAPTURED.with_borrow(Option::is_some) {
+    if is_capturing() {
         let text = message.to_string();
         CAPTURED.with_borrow_mut(|captured| {
             captured

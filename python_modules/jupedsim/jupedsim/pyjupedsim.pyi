@@ -2072,6 +2072,7 @@ class GeometryBuilder:
                 used.
         """
 
+def _leave_all_to_workers(all: bool, /) -> None: ...
 def disable_tracing() -> None:
     """
     Disable the profiler.

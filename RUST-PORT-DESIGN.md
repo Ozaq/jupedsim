@@ -144,6 +144,15 @@ bit for bit:
 - The threads (rayon) are shared by all simulations with the same `n`, start when first needed and
   end with the last of these simulations. Nobody joins them, so a simulation can be dropped
   anywhere.
+- They help one simulation at a time. One that finds them taken goes on alone, and looks again when it looks
+  how much is left: waiting in a queue behind the work of others took up to a hundred times as long as
+  the work itself.
+- No worker ever logs, i.e. calls a callback, which may wait for the GIL that the calling thread holds. Code
+  gets on a worker only through `Help::work_together`, which captures what it logs; the calling thread hands
+  it on afterwards. Tracing remembers that writing failed, and reports it with the next event of a thread
+  that does not capture, at the latest when the session ends.
+- Whether workers get anything to do depends on how fast the machine is. Tests can make them do
+  everything: `leave_all_to_workers`, in Python `pyjupedsim._leave_all_to_workers`.
 - After a fork of the process the threads are gone; `process_was_forked` (from
   `os.register_at_fork`) lets the child start its own.
 

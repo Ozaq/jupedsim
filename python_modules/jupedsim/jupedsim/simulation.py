@@ -125,7 +125,9 @@ class Simulation:
                 implementation.
             worker_count: How many threads help the one that calls :meth:`iterate` to move
                 the agents. ``0`` leaves all work to the calling thread. The results are
-                the same for every number, bit for bit.
+                the same for every number, bit for bit. Simulations with the same number
+                share these threads, which help one simulation at a time; meanwhile, the
+                others are iterated by their own thread alone.
 
                 This pays off for one simulation with a hundred agents or more: ``3`` or
                 ``4`` are a good start. Steps that are too small are not divided.
