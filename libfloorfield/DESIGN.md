@@ -210,7 +210,7 @@ The B→A direction is the same set mirrored, because it is sampled from B's own
   - We model an all-knowing agent that knows about all regions it traverses to its destination and can find the globally shortest path.
 
 ### 3.6 Fast Sweeping Method with warm starts
-- **Decision:** Use FSM (Zhao 2005) with a first-order 4-neighbour Godunov stencil. Values only ever decrease, so a previous solution is a valid upper bound for a warm start.
+- **Decision:** Use FSM (Zhao 2005) with a first-order 4-neighbour Godunov stencil. Values only ever decrease, so a previous solution is a valid upper bound for a warm start. Rows that cannot change because neither they nor their neighbours did are left out of a sweep.
 
 - **Why:** The method is simple and has no priority queue. It costs O(k·N), and a re-solve after a seed improves only relaxes the cells that change. The warm result is equal to a cold one, which a test checks.
 - **Trade-off:** It is first order. Diagonal distances are overestimated by about 7%. Around a point source the gradient's direction is off by at most about 7° and about 2° on average (tested bounds). k grows with how often the shortest paths turn, so a maze takes many rounds.
@@ -232,7 +232,7 @@ The B→A direction is the same set mirrored, because it is sampled from B's own
 ### 3.9 Destinations are registered up front and solved lazily
 - **Decision:** `add_point_destination` snaps to the nearest walkable cell within two cells. `add_area_destination` takes one or more pieces, each inside one region, and agents head for the nearest piece. A destination is solved on first query and then kept.
 - **Why:** Nothing is paid for destinations nobody walks to. A solved field is kept until a speed field it uses changes; then it is dropped and solved again on its next query (see 7.3).
-- **Trade-off:** The first query for a destination pays the full solve inside a simulation step.
+- **Trade-off:** The first query for a destination pays the full solve inside a simulation step. Queries take `&self`, so the threads of a simulation can solve several destinations at once.
 
 ### 3.10 Query semantics of `direction()`
 - Returns a unit vector downhill along the upwind gradient. The field holds one value per cell; the direction at a point is blended bilinearly from the four cell centres around it, so it changes smoothly (why: see 7.6). Cells that are not walkable, have no finite time or belong to the destination are left out. If none counts or the blended directions cancel, the direction of the point's cell is used; if that cell is an obstacle, which happens next to a slanted wall, the nearest walkable cell within two cells.
@@ -278,9 +278,9 @@ Broken internal invariants come back as an `Internal` error instead of a panic, 
 Options include a second-order FSM or an 8-neighbour stencil.
 - **How to measure:** Tighten the bounds in `gradient_direction_open_space` and `gradient_direction_behind_wall_corner`, and compare trajectories with `run_scenarios.py`.
 
-### 6.2 Eager and/or parallel solving
-Optionally solve all destinations at setup, in parallel across destinations (they are independent) and possibly across regions in the propagation queue.
-- **Open questions:** Should solving be eager by default? Which threading model fits the C++ side?
+### 6.2 Eager solving
+A simulation with worker threads solves the destinations its agents need in parallel, see `tactical_decision_system.rs`. Those needed by the first agents are solved one by one, when these agents are added. Optionally solve all destinations at setup, and possibly the regions of one destination in parallel.
+- **Open questions:** Should solving be eager by default?
 
 ### 6.3 Memory footprint
 Travel times and speeds are `f32` now (see 7.5), and regions a destination never reaches keep no field. What is left: not storing obstacle cells alongside walkable ones in a regular array. CSR or similar formats could be considered.
