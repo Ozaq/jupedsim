@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import warnings
+from collections import Counter
 
 import jupedsim as jps
 import pytest
@@ -504,6 +505,40 @@ def test_threads_wait_for_an_iteration_to_end(worker_count):
     assert unexpected == []
     # Nobody is left out: threads take turns.
     assert min(rounds) > 0, rounds
+
+
+def test_every_target_reached_is_reported_once():
+    """Also if another thread adds agents that are at their target at once."""
+    crowd = Crowd(jps.CollisionFreeSpeedModel(), agents=0)
+    sim, room = crowd.sim, crowd.room
+    end = threading.Event()
+
+    def add():
+        for k in range(10**9):
+            if end.is_set():
+                return
+            try:
+                sim.add_agent(
+                    room.at(14.5, 5.2 + 0.45 * (k % 10)), route=crowd.route
+                )
+            except jps.SimulationError:
+                pass  # There is somebody already.
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        thread = run_in_thread(add)
+        reported, removed = Counter(), Counter()
+        while len(removed) < 1000:
+            sim.iterate()
+            reported.update(record.agent_id for record in sim.reached_targets())
+            removed.update(record.agent_id for record in sim.removed_agents())
+    finally:
+        sys.setswitchinterval(interval)
+        end.set()
+    finish(thread)
+    assert reported and set(reported.values()) == {1}
+    assert set(removed.values()) == {1}
 
 
 def used_by_another_thread(crowd):

@@ -170,6 +170,9 @@ in the bindings, `Turns`, which does for it what the GIL did:
 So there is no cycle to wait in, and whatever threads could or could not do from within a callback
 when the GIL was held stays the same: reading works, changing is an error, joining them is safe.
 
+What `reached_targets()` and `removed_agents()` of a Python simulation return spans several iterations. The
+binding collects it (`Records`) in the same turn as the iteration or the new agent it comes from.
+
 ## Forks
 
 `Simulation::fork` copies a simulation between two iterations. It is an entry point that must not be

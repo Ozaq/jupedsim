@@ -463,3 +463,23 @@ def test_agent_locations_raises_on_closed_simulation():
     sim.close()
     with pytest.raises(jps.SimulationError, match="in state Closed"):
         sim.agent_locations()
+
+
+def test_reached_targets_stay_the_same_until_the_next_iterate():
+    sim, ground, _ = u_stair()
+    target = ground.at(*STACKED_XY)
+    sim.add_agent(target, steer_to=target)
+    sim.iterate()
+    assert sim.reached_targets() == ()
+    sim.add_agent(ground.at(1, 1), steer_to=ground.at(1, 1))
+    first = sim.reached_targets()
+    assert len(first) == 1
+    # A location only equals itself, hence so does a record.
+    assert sim.reached_targets() == first
+    assert sim.fork().reached_targets() == first
+    sim.add_agent(ground.at(2, 1), steer_to=ground.at(2, 1))
+    both = sim.reached_targets()
+    assert len(both) == 2 and both[:1] == first
+    sim.close()
+    assert sim.reached_targets() == both
+    assert sim.removed_agents() == ()

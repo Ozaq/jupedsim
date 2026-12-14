@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::{any::Any, collections::BTreeMap, sync::Arc};
+use std::{
+    any::Any,
+    collections::BTreeMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2};
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
     intern,
     prelude::*,
+    types::PyTuple,
 };
 use simulator::{
     geometry::{Location, RegionId},
     id_and_name::id_and_name,
     operational_models::{OperationalModelState, OperationalModelType},
     polygon::{PolyWithHoles, Polygon, Ring},
-    records::ReachedTarget,
     route::RouteTransitionDescription,
     simulation::Simulation,
     stage::{StageId, StageKind},
@@ -24,11 +28,12 @@ use simulator::{
 use crate::{
     agent::PyAgent,
     class::add_class,
-    conversion::{Arg, Load, argument},
+    conversion::{Arg, Load},
     errors::{call, call_detached, from_exception, invalid_value},
     geometry::PyGeometry,
     gil_share::GilShare,
     python_model::{PyOperationalModel, PythonModel, SimulationLink},
+    records::Records,
     routing::{PyFloorfieldOptions, PyLocation, PySpeedGrid, PyTravelTimeGrid, array},
     shared_simulation::SharedSimulation,
     transition,
@@ -115,9 +120,6 @@ impl SpeedField<'_> {
     }
 }
 
-/// (agent id, target id or location, time, location)
-type ReachedTargetItem<'py> = (u64, Bound<'py, PyAny>, f64, PyLocation);
-
 // Nothing here is ever borrowed mutably, as a model written in Python may call back at any time: the
 // simulator decides what is allowed then.
 #[pyclass(
@@ -133,6 +135,8 @@ pub struct PySimulation {
     /// Whether the model is written in Python.
     has_python_model: bool,
     gil_share: GilShare,
+    /// Locked only during a turn of the simulation.
+    records: Mutex<Records>,
 }
 
 impl PySimulation {
@@ -143,6 +147,10 @@ impl PySimulation {
     /// `location` has to be one of this simulation.
     pub fn location(&self, location: Location) -> PyLocation {
         PyLocation::new(location, &self.geometry.get().0)
+    }
+
+    fn records(&self) -> MutexGuard<'_, Records> {
+        self.records.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn add_stage(&self, kind: StageKind, areas: Areas, name: String) -> PyResult<u64> {
@@ -192,15 +200,17 @@ impl PySimulation {
             geometry: geometry.unbind(),
             has_python_model,
             gil_share: GilShare::default(),
+            records: Mutex::default(),
         })
     }
 
     /// An independent copy of the simulation. `copy` is only called for a model written in Python: with
     /// `(model, states of all agents)`, to return the same copied.
     fn fork(&self, copy: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let py = copy.py();
         let link = SimulationLink::default();
-        let fork = self.simulation.call(|simulation| {
-            simulation.fork_with(|model, agents| {
+        let (fork, records) = self.simulation.call(|simulation| {
+            let fork = simulation.fork_with(|model, agents| {
                 match (model as &dyn Any).downcast_ref::<PythonModel>() {
                     Some(model) => match model.fork_with(agents, copy, &link) {
                         Ok(model) => Ok(Box::new(model)),
@@ -208,15 +218,18 @@ impl PySimulation {
                     },
                     None => model.fork(),
                 }
-            })
+            })?;
+            let records = self.records().fork(py, |location| self.location(location));
+            Ok((fork, records.map_err(from_exception)?))
         })?;
         let simulation = SharedSimulation::new(fork);
         link.set(&simulation);
         Ok(Self {
             simulation,
-            geometry: self.geometry.clone_ref(copy.py()),
+            geometry: self.geometry.clone_ref(py),
             has_python_model: self.has_python_model,
             gil_share: GilShare::default(),
+            records: Mutex::new(records),
         })
     }
 
@@ -280,13 +293,15 @@ impl PySimulation {
     ) -> PyResult<u64> {
         let first_target = first_target_id.map(|id| id.0.into());
         let id = self.simulation.call(|simulation| {
-            simulation.add_agent(
+            let id = simulation.add_agent(
                 &location.location,
                 route_id.0.into(),
                 first_target,
                 state.0,
                 name.0,
-            )
+            )?;
+            self.records().agent_added(simulation)?;
+            Ok(id)
         })?;
         Ok(id.get())
     }
@@ -300,7 +315,14 @@ impl PySimulation {
         name: Arg<String>,
     ) -> PyResult<u64> {
         let id = self.simulation.call(|simulation| {
-            simulation.add_steered_agent(&location.location, &steer_to.location, state.0, name.0)
+            let id = simulation.add_steered_agent(
+                &location.location,
+                &steer_to.location,
+                state.0,
+                name.0,
+            )?;
+            self.records().agent_added(simulation)?;
+            Ok(id)
         })?;
         Ok(id.get())
     }
@@ -347,39 +369,27 @@ impl PySimulation {
             .call(|simulation| simulation.mark_agent_for_removal(agent_id.0.into()))
     }
 
-    /// (agent id, target id or location, time, location) per reached target, from index `since` on.
-    #[pyo3(signature = (since = 0))]
-    fn reached_targets<'py>(
-        &self,
-        py: Python<'py>,
-        #[pyo3(from_py_with = argument)] since: usize,
-    ) -> PyResult<Vec<ReachedTargetItem<'py>>> {
-        let records = self
-            .simulation
-            .call(|simulation| simulation.reached_targets())?;
-        let records = records.into_iter().skip(since).map(|record| {
-            let target = match record.target {
-                ReachedTarget::Stage(id) => id.get().into_pyobject(py)?.into_any(),
-                ReachedTarget::Location(location) => {
-                    Bound::new(py, self.location(location))?.into_any()
-                }
-            };
-            let location = self.location(record.location);
-            Ok((record.agent_id.get(), target, record.time, location))
-        });
-        records.collect()
+    /// (agent id, target id or location, time, location) per reached target, since `forget_records` was
+    /// called. Like `removed_agents`, also answers once the simulation is closed.
+    fn reached_targets(&self, py: Python<'_>) -> PyResult<Vec<Py<PyTuple>>> {
+        self.simulation.call(|_| {
+            let reached = self
+                .records()
+                .reached(py, |location| self.location(location));
+            reached.map_err(from_exception)
+        })
     }
 
-    /// (agent id, exit id or None, time) per removal.
+    /// (agent id, exit id or None, time) per removal, since `forget_records` was called.
     fn removed_agents(&self) -> PyResult<Vec<(u64, Option<u64>, f64)>> {
-        let records = self
-            .simulation
-            .call(|simulation| simulation.removed_agents())?;
-        let records = records.into_iter().map(|record| {
-            let exit = record.exit.map(|id| id.get());
-            (record.agent_id.get(), exit, record.time)
-        });
-        Ok(records.collect())
+        self.simulation.call(|_| {
+            let records = self.records();
+            let removed = records.removed().iter().map(|record| {
+                let exit = record.exit.map(|id| id.get());
+                (record.agent_id.get(), exit, record.time)
+            });
+            Ok(removed.collect())
+        })
     }
 
     fn check_can_enter(&self, operation: Arg<String>) -> PyResult<()> {
@@ -392,14 +402,27 @@ impl PySimulation {
             .call(|simulation| simulation.check_not_running(&operation.0))
     }
 
+    /// Forgets which targets were reached and which agents were removed, at the beginning of what counts as
+    /// one call of `iterate()`.
+    fn forget_records(&self) -> PyResult<()> {
+        let forgotten = self.simulation.call(|simulation| {
+            simulation.check_not_running("iterate")?;
+            Ok(self.records().take())
+        });
+        forgotten.map(drop)
+    }
+
     fn iterate(&self, py: Python<'_>) -> PyResult<()> {
+        let iterate = |simulation: &Simulation| {
+            simulation.iterate()?;
+            self.records().iterated(simulation)
+        };
         // A model written in Python needs the GIL for every agent, and the interpreter lets other
         // threads run while it does.
         if self.has_python_model {
-            self.simulation.call(Simulation::iterate)
+            self.simulation.call(iterate)
         } else {
-            self.gil_share
-                .call(&self.simulation, py, Simulation::iterate)
+            self.gil_share.call(&self.simulation, py, iterate)
         }
     }
 

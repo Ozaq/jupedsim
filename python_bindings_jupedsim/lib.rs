@@ -42,6 +42,7 @@ mod logging;
 mod motivation_collision_free_speed_model;
 mod operational_model_state;
 mod python_model;
+mod records;
 mod region;
 mod routing;
 mod shared_simulation;

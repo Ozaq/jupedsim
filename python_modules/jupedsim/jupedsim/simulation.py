@@ -3,7 +3,6 @@
 import copy
 import types
 from collections.abc import Iterator, Sequence
-from dataclasses import replace
 from typing import Any, Self, TypeVar
 
 import numpy as np
@@ -165,11 +164,6 @@ class Simulation:
         self._timer_log_level = timer_log_level
         self._timer = Timer(self._obj, timer_log_level=timer_log_level)
         self._target_descriptions: dict[int, Waypoint | Exit] = {}
-        self._reached_targets: list[TargetReachedRecord] = []
-        # How many of the native records, which cover its most recent iteration and
-        # the agents added since, are in _reached_targets.
-        self._native_reached_seen = 0
-        self._removals: list[RemovalRecord] = []
         # Targets with a floor field: a default speed field change reaches those
         # without a speed field of their own in its region.
         self._routed_targets: list[int] = []
@@ -236,19 +230,6 @@ class Simulation:
         fork._timer_log_level = self._timer_log_level
         fork._timer = Timer(fork._obj, timer_log_level=self._timer_log_level)
         fork._target_descriptions = dict(self._target_descriptions)
-        fork._reached_targets = [
-            replace(record, target=RouteTarget(fork, record.target.id))
-            if isinstance(record.target, RouteTarget)
-            else record
-            for record in self._reached_targets
-        ]
-        fork._native_reached_seen = self._native_reached_seen
-        fork._removals = [
-            record
-            if record.exit is None
-            else replace(record, exit=RouteTarget(fork, record.exit.id))
-            for record in self._removals
-        ]
         fork._routed_targets = list(self._routed_targets)
         # Whoever asks the fork has not seen the travel times of any target.
         fork._travel_time_changes = dict.fromkeys(
@@ -439,7 +420,6 @@ class Simulation:
                 state=state,
                 name=name,
             )
-        self._collect_reached_targets()
         return Agent(self, agent_id)
 
     def travel_times(self, target: RouteTarget) -> dict[Region, TravelTimeGrid]:
@@ -643,7 +623,17 @@ class Simulation:
         Records cover all iterations of one ``iterate(count)`` call; the next
         :meth:`iterate` replaces them.
         """
-        return tuple(self._reached_targets)
+        return tuple(
+            TargetReachedRecord(
+                agent_id,
+                RouteTarget(self, target)
+                if isinstance(target, int)
+                else target,
+                time,
+                location,
+            )
+            for agent_id, target, time, location in self._obj.reached_targets()
+        )
 
     def removed_agents(self) -> tuple[RemovalRecord, ...]:
         """The agents removed in the most recent :meth:`iterate` call.
@@ -653,7 +643,14 @@ class Simulation:
         :attr:`Agent.leaving <jupedsim.Agent.leaving>` is true. Covers the same
         iterations as :meth:`reached_targets`.
         """
-        return tuple(self._removals)
+        return tuple(
+            RemovalRecord(
+                agent_id,
+                None if exit_id is None else RouteTarget(self, exit_id),
+                time,
+            )
+            for agent_id, exit_id, time in self._obj.removed_agents()
+        )
 
     def iterate(self, count: int = 1) -> None:
         """Advance the simulation by the given number of iterations.
@@ -674,33 +671,11 @@ class Simulation:
             self._writer.begin_writing(self)
             self._writer.write_iteration_state(self)
 
-        self._reached_targets.clear()
-        self._removals.clear()
+        self._obj.forget_records()
         for _ in range(0, count):
             self._obj.iterate()
-            self._native_reached_seen = 0
-            self._collect_reached_targets()
-            for agent_id, exit_id, time in self._obj.removed_agents():
-                self._removals.append(
-                    RemovalRecord(
-                        agent_id,
-                        None if exit_id is None else RouteTarget(self, exit_id),
-                        time,
-                    )
-                )
             if self._writer:
                 self._writer.write_iteration_state(self)
-
-    def _collect_reached_targets(self) -> None:
-        for agent_id, target, time, location in self._obj.reached_targets(
-            self._native_reached_seen
-        ):
-            if isinstance(target, int):
-                target = RouteTarget(self, target)
-            self._reached_targets.append(
-                TargetReachedRecord(agent_id, target, time, location)
-            )
-            self._native_reached_seen += 1
 
     def close(self) -> None:
         """Close the simulation and free its memory.
