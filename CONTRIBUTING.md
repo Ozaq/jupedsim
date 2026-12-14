@@ -117,10 +117,9 @@ Now `cargo test --release -p simulator my_model` runs the tests of your file.
 ### 3. Make it known to Python
 
 - Copy [`social_force_model.rs`](python_bindings_jupedsim/social_force_model.rs) in
-  `python_bindings_jupedsim` to `my_model.rs` and adapt it. `#[pyclass]` and `#[pymethods]` make the
-  class of the model, and `state_class!` the one of its state, with a line for each field:
-  `desired_speed, set_desired_speed: f64 = desired_speed;` is the name in Python, a name for the setter,
-  the type and the name in the simulator. Comments that start with `///` become docstrings.
+  `python_bindings_jupedsim` to `my_model.rs` and rename `SocialForceModel` to `MyModel` everywhere. The
+  comments in it say what each part is for and what to change: the parameters of the model, the fields of
+  its state and the docstrings.
 - In [`lib.rs`](python_bindings_jupedsim/lib.rs), add `mod my_model;` and `my_model::register(m)?;`.
 - In [`operational_model_state.rs`](python_bindings_jupedsim/operational_model_state.rs), add
   `MyModel: PyMyModelState,` to the table `built_in_states!`, and `PyMyModelState` to the names after
