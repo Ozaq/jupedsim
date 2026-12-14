@@ -616,11 +616,27 @@ impl Simulation {
 
     /// Closes the simulation freeing memory. Every entry point (except timer's) fails afterwards.
     /// Closing twice is fine, closing from within an operation is not.
+    ///
+    /// The model and the states of the agents are dropped, too: those written in Python may refer to
+    /// this simulation, and would keep it alive. Agents that the caller holds a reference to stay.
     pub fn close(&self) -> Result<()> {
-        let _guard = ReentrancyGuard::new(&self.running, "close")?;
-        let mut routing_engine = self.change(&self.routing_engine, "close")?;
-        self.closed.store(true, Ordering::Release);
-        *routing_engine = None;
+        // Dropped after everything borrowed here: that may run code of the model, which may ask the
+        // simulation something.
+        let _model_and_agents = {
+            let _guard = ReentrancyGuard::new(&self.running, "close")?;
+            let mut routing_engine = self.change(&self.routing_engine, "close")?;
+            let model = self.operational_decision_system.take_model()?;
+            self.closed.store(true, Ordering::Release);
+            *routing_engine = None;
+            let mut taken = AgentGenerations::new();
+            if let Ok(mut agents) = self.agents.try_borrow_mut()
+                && let Ok(mut neighborhood_search) = self.neighborhood_search.try_borrow_mut()
+            {
+                std::mem::swap(&mut taken, &mut *agents);
+                *neighborhood_search = NeighborhoodSearch::new(Self::NEIGHBORHOOD_CELL_SIZE);
+            }
+            (model, taken)
+        };
         Ok(())
     }
 

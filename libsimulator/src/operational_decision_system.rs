@@ -17,8 +17,8 @@ use crate::{
 /// Moves the agents as the model says.
 pub struct OperationalDecisionSystem {
     /// Borrowed exclusively only while it seeds a state. No method that seeds or steps is entered
-    /// from within another one, see `Simulation`.
-    model: AtomicRefCell<Box<dyn OperationalModel>>,
+    /// from within another one, see `Simulation`. `None` once it was taken out.
+    model: AtomicRefCell<Option<Box<dyn OperationalModel>>>,
     model_type: OperationalModelType,
     workers: Workers,
 }
@@ -27,7 +27,7 @@ impl OperationalDecisionSystem {
     pub fn new(model: Box<dyn OperationalModel>) -> Self {
         Self {
             model_type: model.model_type(),
-            model: AtomicRefCell::new(model),
+            model: AtomicRefCell::new(Some(model)),
             workers: Workers::none(),
         }
     }
@@ -107,7 +107,14 @@ impl OperationalDecisionSystem {
             .model
             .try_borrow_mut()
             .map_err(|_| in_use("seed_agent_state"))?;
+        let model = model.as_mut().ok_or_else(|| gone("seed_agent_state"))?;
         model.seed_agent_state(state)
+    }
+
+    /// The model, for a simulation that is closed. Whatever needs it fails from now on.
+    pub fn take_model(&self) -> Result<Option<Box<dyn OperationalModel>>> {
+        let mut model = self.model.try_borrow_mut().map_err(|_| in_use("close"))?;
+        Ok(model.take())
     }
 
     /// For a fork of the simulation, with the copy that `copy` makes of the model.
@@ -116,15 +123,20 @@ impl OperationalDecisionSystem {
         copy: impl FnOnce(&dyn OperationalModel) -> Result<Box<dyn OperationalModel>>,
     ) -> Result<Self> {
         Ok(Self {
-            model: AtomicRefCell::new(copy(&**self.model("fork")?)?),
+            model: AtomicRefCell::new(Some(copy(&**self.model("fork")?)?)),
             model_type: self.model_type,
             workers: self.workers.clone(),
         })
     }
 
     fn model(&self, operation: &str) -> Result<AtomicRef<'_, Box<dyn OperationalModel>>> {
-        self.model.try_borrow().map_err(|_| in_use(operation))
+        let model = self.model.try_borrow().map_err(|_| in_use(operation))?;
+        AtomicRef::filter_map(model, Option::as_ref).ok_or_else(|| gone(operation))
     }
+}
+
+fn gone(operation: &str) -> Error {
+    Error::Internal(format!("{operation} needs the model, which is gone"))
 }
 
 /// Why a callback of the model cannot be called from within another one.

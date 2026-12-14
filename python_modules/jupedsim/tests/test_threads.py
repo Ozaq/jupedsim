@@ -6,6 +6,7 @@ Python that use the same simulation take turns: none of them gets an error it
 would not get alone, and none waits forever.
 """
 
+import gc
 import multiprocessing
 import os
 import signal
@@ -14,6 +15,7 @@ import sys
 import threading
 import time
 import warnings
+import weakref
 from collections import Counter
 
 import jupedsim as jps
@@ -659,6 +661,51 @@ def test_dropped_states_can_use_the_simulation():
         3,
         "agent_count is not allowed while iterate is running",
     }
+
+
+def test_close_lets_go_of_a_python_model_and_its_states():
+    """They may refer to the simulation, and use it when they are dropped."""
+    outcomes = []
+
+    class State(dict):
+        def __del__(self):
+            outcomes.append(used_by_another_thread(crowd))
+
+    class Model(Walkers):
+        def __del__(self):
+            outcomes.append(used_by_another_thread(crowd))
+
+        def compute_next_state(self, state, step):
+            return State(state), (0.001, 0.0)
+
+    model = Model()
+    crowd = Crowd(model, State, agents=3)
+    model.sim = crowd.sim
+    for agent in crowd.agents:
+        agent.state["sim"] = crowd.sim
+    crowd.sim.iterate(2)
+    outcomes.clear()
+    references = [weakref.ref(crowd.sim), weakref.ref(model)]
+    del model, agent
+    crowd.sim.close()
+    # The model and two generations of states.
+    assert outcomes == 7 * [
+        [
+            f"{operation} is not allowed in state Closed"
+            for operation in (
+                "agent_count",
+                "agent",
+                "agents_in_range",
+                "iterate",
+                "fork",
+                "mark_agent_for_removal",
+            )
+        ]
+        + [None]
+    ]
+    crowd = None
+    gc.collect()
+    assert [reference() for reference in references] == [None, None]
 
 
 @pytest.mark.usefixtures("division")

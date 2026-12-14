@@ -681,7 +681,12 @@ class Simulation:
         """Close the simulation and free its memory.
 
         The simulation cannot be used afterwards: any further use raises a
-        SimulationError.
+        SimulationError. Only :meth:`reached_targets`, :meth:`removed_agents` and
+        :attr:`timer` still answer.
+
+        It also lets go of a custom model and the states of its agents. If one of them
+        refers to the simulation, this is the only way to free the memory of both: the
+        garbage collector of Python does not find out that nothing else needs them.
         """
         # Before the writer is closed, see iterate. Closing twice is fine.
         self._obj.check_not_running("close")

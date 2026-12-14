@@ -72,6 +72,13 @@ pub struct PythonModel {
     simulation: SimulationLink,
 }
 
+impl Drop for PythonModel {
+    /// Like [`PythonState`], when the simulation is closed.
+    fn drop(&mut self) {
+        run_python_if_attached(|py| drop(std::mem::replace(&mut self.model, py.None())));
+    }
+}
+
 impl PythonModel {
     /// The model of a fork, which `simulation` will lead to, whose agents are `agents`. The model and
     /// the states of the agents may refer to each other, so `copy` gets all of them at once, as

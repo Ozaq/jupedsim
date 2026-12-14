@@ -58,6 +58,10 @@ class CustomOperationalModel(ABC):
     simulation or to an agent, route or target of it becomes one to the copy.
     Define ``__deepcopy__`` in a class to copy it in another way, e.g. to share
     large data that never changes.
+
+    If the model or a state refers to the simulation or to an agent, route or
+    target of it, close the simulation when you are done with it, e.g. by using it
+    in a ``with`` statement: otherwise its memory is never freed.
     """
 
     @abstractmethod

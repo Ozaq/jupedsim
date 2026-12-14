@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-use std::fmt::{self, Display, Formatter};
+use std::{
+    fmt::{self, Display, Formatter},
+    sync::Arc,
+};
 
 use simulator::{
     Error, Result,
     agent_generations::AgentGenerations,
     agent_view::{AgentStep, AgentView},
     generic_agent::GenericAgent,
+    geometry::RegionId,
     kernel::{Point, Vector},
     neighborhood_search::NeighborhoodSearch,
     operational_decision_system::OperationalDecisionSystem,
@@ -20,7 +24,7 @@ use simulator::{
 
 use crate::{
     geometry_fixtures::{self, SingleRoom},
-    simulation_fixtures::{fails_with, simulation_on},
+    simulation_fixtures::{at, fails_with, route_to, simulation_on},
 };
 
 struct MinimalState {
@@ -68,6 +72,27 @@ fn flat_square() -> SingleRoom {
 fn make_agent(room: &SingleRoom, state: impl Into<OperationalModelState>) -> GenericAgent {
     let location = room.geometry.get_location(Point::ORIGIN, room.room_id);
     GenericAgent::new(location.unwrap(), state)
+}
+
+/// They may hold on to the simulation, see `Simulation::close`.
+#[test]
+fn a_closed_simulation_drops_the_states_of_its_agents() {
+    struct Shared(Arc<()>);
+    impl Display for Shared {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            write!(f, "{}", Arc::strong_count(&self.0))
+        }
+    }
+    let sim = simulation_on(&flat_square().geometry, MinimalCustomModel);
+    let (route, _) = route_to(&sim, (5., 5.), RegionId(0)).unwrap();
+    let shared = Arc::new(());
+    let state = CustomModelState::new(Shared(Arc::clone(&shared))).into();
+    let here = at(&sim, (0., 0.), RegionId(0));
+    sim.add_agent(&here, route, None, state, String::new())
+        .unwrap();
+    assert_eq!(Arc::strong_count(&shared), 2);
+    sim.close().unwrap();
+    assert_eq!(Arc::strong_count(&shared), 1);
 }
 
 #[test]

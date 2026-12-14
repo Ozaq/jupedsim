@@ -187,6 +187,12 @@ in one call, so that references between them stay. Sharing the model would be wr
 noticing: many have a random number generator as an attribute. The memo of `deepcopy` maps the old
 simulation to the new one.
 
+## Closing
+
+`Simulation::close` drops the model and the agents, because those written in Python may refer to the Python
+object of the simulation: a cycle through Rust that the garbage collector does not see. A simulation that is never
+closed and has such a model is never freed.
+
 ## Floating point
 
 Same operations in the same order. No `mul_add`, no "equivalent" rewrites, `powi`/`powf`/`hypot`
