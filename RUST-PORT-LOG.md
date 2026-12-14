@@ -13,10 +13,10 @@ except for one list of pybind11 exceptions in `test_stubs.py`.
 
 | | C++ | Rust |
 |---|---|---|
-| Core, lines | 12,700 | 12,900 |
-| Bindings, lines | 3,900 | 5,000 + stubs, now written by hand (2,200) |
+| Core, lines | 12,700 | 13,800 (12,900 when ported, the rest is new features) |
+| Bindings, lines | 3,900 | 5,700 + stubs, now written by hand (2,200) |
 | CGAL glue, lines | – | 1,290 C++ and 700 Rust |
-| Own tests of the core, lines | 7,800 | 11,000 |
+| Own tests of the core, lines | 7,800 | 13,900 |
 | Build from scratch on this Mac | 2:03 min with tests | about 0:55 min |
 | Wheels per system | 3 | 1 (abi3, 2.3 MB) |
 | 1000 agents, built-in models, time per step | 1 | 0.46 (warp driver) to 0.65 (motivation) on one thread, 0.12 to 0.25 with 4 workers |
