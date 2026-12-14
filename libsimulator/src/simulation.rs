@@ -162,7 +162,7 @@ impl Parts<'_> {
         strategical_desicion_system::record_reached(
             &mut agents[first..],
             previous,
-            &mut self.routing_engine.floorfield,
+            &self.routing_engine.floorfield,
             &self.stage_manager,
             time,
             &mut self.reached_targets,
@@ -992,12 +992,12 @@ impl Simulation {
     /// Travel times to the area of stage `stage_id` over the grid of every region, by region id.
     pub fn travel_times(&self, stage_id: StageId) -> Result<BTreeMap<RegionId, TravelTimeGrid>> {
         let _guard = self.enter("travel_times")?;
-        let mut parts = self.parts("travel_times")?;
+        let parts = self.parts("travel_times")?;
         let destination = parts.stage_manager.stage(stage_id)?.destination;
         self.geometry
             .region_ids()
             .map(|region_id| {
-                let engine = &mut parts.routing_engine.floorfield;
+                let engine = &parts.routing_engine.floorfield;
                 Ok((region_id, engine.travel_times(region_id, destination)?))
             })
             .collect()
@@ -1008,9 +1008,9 @@ impl Simulation {
     pub fn travel_time(&self, stage_id: StageId, from: &Location) -> Result<f64> {
         let _guard = self.enter("travel_time")?;
         self.check_routable(from, "location", "travel_time")?;
-        let mut parts = self.parts("travel_time")?;
+        let parts = self.parts("travel_time")?;
         let destination = parts.stage_manager.stage(stage_id)?.destination;
-        let engine = &mut parts.routing_engine.floorfield;
+        let engine = &parts.routing_engine.floorfield;
         engine.travel_time(from, destination)
     }
 

@@ -49,7 +49,7 @@ impl Stage {
 
     pub fn is_reached_by(
         &self,
-        engine: &mut FloorfieldRoutingEngine,
+        engine: &FloorfieldRoutingEngine,
         agent: &GenericAgent,
     ) -> Result<bool> {
         engine.contains(&agent.location, self.destination)
