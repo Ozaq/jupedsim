@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+use std::sync::Barrier;
+
 use cgal_glue::{
-    Surface, SurfaceBuilder,
+    ShortestPathTree, Surface, SurfaceBuilder,
     polygon::is_simple,
     surface::{NONE, Point3},
 };
@@ -149,6 +151,64 @@ fn a_surface_can_be_shared_between_threads() {
         .face;
     assert_eq!(face, 0);
     assert_eq!(shared.halfedge_tables().unwrap().points.len(), 4);
+}
+
+/// A flat `n` x `n` grid of unit squares, each of two triangles.
+fn grid(n: u32) -> Surface {
+    let mut builder = SurfaceBuilder::new();
+    for y in 0..=n {
+        for x in 0..=n {
+            builder
+                .add_vertex(point(f64::from(x), f64::from(y), 0.))
+                .unwrap();
+        }
+    }
+    let at = |x, y| y * (n + 1) + x;
+    for y in 0..n {
+        for x in 0..n {
+            let (a, b, c, d) = (at(x, y), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1));
+            builder.add_face([a, b, c]).unwrap().unwrap();
+            builder.add_face([a, c, d]).unwrap().unwrap();
+        }
+    }
+    builder.build().unwrap()
+}
+
+/// What CGAL builds when it is first asked, e.g. the search tree for the nearest point, is built
+/// under a lock. So threads that all ask first, at the same moment, must neither race nor differ.
+#[test]
+fn threads_that_query_a_new_surface_at_once_agree() {
+    const THREADS: usize = 4;
+    const SIZE: u32 = 40;
+    let target = point(2.5, 3.25, 0.);
+    let source = point(f64::from(SIZE) - 1.5, f64::from(SIZE) - 2.5, 0.);
+    let query = |surface: &Surface| {
+        let mut tree = ShortestPathTree::new(surface, target).unwrap();
+        let path = tree.trace(source).unwrap();
+        let hit = surface.first_hit_below(point(7.5, 8.25, 1.)).unwrap();
+        let mut line = surface.faces_on_vertical_line(9.5, 4.25).unwrap();
+        line.sort_by_key(|hit| hit.face);
+        (path, hit, line)
+    };
+    let expected = query(&grid(SIZE));
+    assert!(expected.0.len() >= 2 && expected.1.is_some() && !expected.2.is_empty());
+    for _ in 0..8 {
+        let surface = grid(SIZE);
+        let start = Barrier::new(THREADS);
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        query(&surface)
+                    })
+                })
+                .collect();
+            for thread in threads {
+                assert_eq!(thread.join().unwrap(), expected);
+            }
+        });
+    }
 }
 
 #[test]

@@ -35,6 +35,7 @@ mod test_route;
 mod test_routing_engine;
 mod test_routing_target;
 mod test_segment_grid;
+mod test_shared_geometry;
 mod test_simulation;
 mod test_simulation_clock;
 mod test_stage;
