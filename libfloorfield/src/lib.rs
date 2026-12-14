@@ -213,7 +213,7 @@ impl MultiRegionFloorfield {
     /// first use. The caller tracks which region
     /// a moving agent is in, also across seams (the geometry does).
     pub fn region_direction(
-        &mut self,
+        &self,
         region: RegionId,
         p: Point2d,
         dest: DestinationId,
@@ -225,7 +225,7 @@ impl MultiRegionFloorfield {
     /// Travel time from `p` in `region` to `dest`: zero inside it. Solves
     /// the destination on first use.
     pub fn region_travel_time(
-        &mut self,
+        &self,
         region: RegionId,
         p: Point2d,
         dest: DestinationId,
@@ -236,7 +236,7 @@ impl MultiRegionFloorfield {
     /// Travel time to `dest` for every cell of `region`'s grid, infinite on
     /// obstacles. Solves the destination on first use.
     pub fn region_travel_times(
-        &mut self,
+        &self,
         region: RegionId,
         dest: DestinationId,
     ) -> Result<Vec<f64>, MultiRegionError> {
@@ -248,7 +248,7 @@ impl MultiRegionFloorfield {
     /// `region_travel_times` is infinite. Solves the destination on first
     /// use.
     pub fn region_directions(
-        &mut self,
+        &self,
         region: RegionId,
         dest: DestinationId,
     ) -> Result<Vec<Point2d>, MultiRegionError> {

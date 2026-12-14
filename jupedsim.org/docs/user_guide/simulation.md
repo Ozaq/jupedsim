@@ -15,8 +15,8 @@ simulation = jps.Simulation(model=model, geometry=geometry, worker_count=4)
 ```
 
 The results are the same for every number of workers, to the last bit. Only the time differs: the threads
-share the work of the pedestrian model, which is the largest part of an iteration. All else, such as routing
-and writing trajectories, is done by one thread.
+share the work of the pedestrian model, which is the largest part of an iteration, and that of finding the way
+to the targets. All else, such as steering agents to a location and writing trajectories, is done by one thread.
 
 - **100 agents or more:** worth it. Start with 3 or 4 workers and compare
   [the timings](../debugging/profiling_and_timing.rst). More workers than the processor has fast cores rarely
@@ -24,7 +24,7 @@ and writing trajectories, is done by one thread.
 - **Fewer than about 30 agents:** there is usually too little to share, and the workers are not used. Nothing is lost
   either.
 - **Models written in Python:** are always called by the thread of `iterate()`, one agent after the other.
-  Workers do not help.
+  Workers only help to find the way to the targets.
 
 ### Many simulations
 

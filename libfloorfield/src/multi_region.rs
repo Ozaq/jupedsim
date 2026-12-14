@@ -28,7 +28,7 @@ use geo::{Point, Polygon};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// How a field is built from a `RegionGraph`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -189,7 +189,8 @@ struct Destination {
     /// Per region: a speed field used instead of the region's default, for
     /// this destination only.
     speed_override: Vec<Option<Arc<Vec<f32>>>>,
-    solution: Option<Arc<Solution>>,
+    /// Set by the first query, empty again when a speed field changes.
+    solution: OnceLock<Result<Arc<Solution>>>,
 }
 
 impl Destination {
@@ -375,7 +376,7 @@ impl MultiRegionFloorfield {
         Arc::make_mut(&mut self.regions[region.0]).default_speed = speed;
         for d in &mut self.destinations {
             if d.speed_override[region.0].is_none() {
-                d.solution = None;
+                d.solution = OnceLock::new();
             }
         }
         Ok(())
@@ -407,7 +408,7 @@ impl MultiRegionFloorfield {
         let speed = self.checked_speed(region, values)?;
         let d = &mut self.destinations[dest.0];
         d.speed_override[region.0] = Some(Arc::new(speed));
-        d.solution = None;
+        d.solution = OnceLock::new();
         Ok(())
     }
 
@@ -417,7 +418,7 @@ impl MultiRegionFloorfield {
         self.destination(dest)?;
         let d = &mut self.destinations[dest.0];
         if d.speed_override[region.0].take().is_some() {
-            d.solution = None;
+            d.solution = OnceLock::new();
         }
         Ok(())
     }
@@ -466,7 +467,7 @@ impl MultiRegionFloorfield {
 
     /// Travel time to the destination for every cell of `region`.
     /// Obstacle cells are infinite.
-    pub fn travel_times(&mut self, region: RegionId, dest: DestinationId) -> Result<Vec<f32>> {
+    pub fn travel_times(&self, region: RegionId, dest: DestinationId) -> Result<Vec<f32>> {
         self.region(region)?;
         let sol = self.solution(dest)?;
         let halo = &sol.halo[region.0];
@@ -504,7 +505,7 @@ impl MultiRegionFloorfield {
     /// cell near it (`NotRoutable`). Solves the destination on first use, which
     /// can fail with `NotConverged`.
     pub fn direction(
-        &mut self,
+        &self,
         region: RegionId,
         x: f64,
         y: f64,
@@ -513,14 +514,13 @@ impl MultiRegionFloorfield {
         let g = self.covered(region, x, y)?;
         let cell = nearest_walkable(&self.spec, g, [x, y], None)
             .ok_or(MultiRegionError::NotRoutable { region, x, y })?;
-        self.solution(dest)?;
+        let query = self.solution(dest)?.query[region.0].as_deref();
         let d = &self.destinations[dest.0];
         let source = d
             .sources
             .iter()
             .find(|s| s.region == region && s.cells.binary_search(&cell).is_ok())
             .map(|s| s.kind);
-        let query = d.solution.as_ref().expect("solved above").query[region.0].as_deref();
         if source.is_none() {
             let in_source = |c: u32| {
                 d.sources
@@ -543,13 +543,11 @@ impl MultiRegionFloorfield {
     ///
     /// Works on cells directly: the solution and the destination's cells are
     /// looked up once, not once per cell as calling `direction` would.
-    pub fn directions(&mut self, region: RegionId, dest: DestinationId) -> Result<Vec<(f64, f64)>> {
+    pub fn directions(&self, region: RegionId, dest: DestinationId) -> Result<Vec<(f64, f64)>> {
         self.region(region)?;
-        self.solution(dest)?;
         let g = &self.regions[region.0];
-        let d = &self.destinations[dest.0];
-        let Some(query) = d.solution.as_ref().expect("solved above").query[region.0].as_deref()
-        else {
+        let d = self.destination(dest)?;
+        let Some(query) = self.solution(dest)?.query[region.0].as_deref() else {
             return Ok(vec![(f64::NAN, f64::NAN); g.grid.cell_count()]);
         };
         // The source each destination cell of this region belongs to: the
@@ -579,7 +577,7 @@ impl MultiRegionFloorfield {
     /// the same cell as `direction`, with the same errors. Solves the
     /// destination on first use.
     pub fn travel_time(
-        &mut self,
+        &self,
         region: RegionId,
         x: f64,
         y: f64,
@@ -750,25 +748,35 @@ impl MultiRegionFloorfield {
         self.destinations.push(Destination {
             sources: sources.into(),
             speed_override: vec![None; self.regions.len()],
-            solution: None,
+            solution: OnceLock::new(),
         });
         DestinationId(self.destinations.len() - 1)
     }
 
-    fn solution(&mut self, dest: DestinationId) -> Result<&Solution> {
+    /// Solves `dest` now rather than on its first query.
+    pub fn solve_destination(&self, dest: DestinationId) -> Result<()> {
+        self.solution(dest).map(drop)
+    }
+
+    /// Whether queries about `dest` find it solved, or known to be unsolvable.
+    pub fn is_solved(&self, dest: DestinationId) -> bool {
+        self.destinations
+            .get(dest.0)
+            .is_some_and(|d| d.solution.get().is_some())
+    }
+
+    /// The solution of `dest`. Whoever asks for it first solves it; other
+    /// threads that ask for the same one meanwhile wait for it.
+    fn solution(&self, dest: DestinationId) -> Result<&Solution> {
         let d = self.destination(dest)?;
-        if d.solution.is_none() {
+        let solution = d.solution.get_or_init(|| {
             let cells = d.cells_per_region(self.regions.len());
             let speeds: Vec<&[f32]> = (0..self.regions.len())
                 .map(|r| self.speed_of(d, RegionId(r)))
                 .collect();
-            let sol = self.solve(&cells, &speeds)?;
-            self.destinations[dest.0].solution = Some(Arc::new(sol));
-        }
-        Ok(self.destinations[dest.0]
-            .solution
-            .as_ref()
-            .expect("just set"))
+            self.solve(&cells, &speeds).map(Arc::new)
+        });
+        solution.as_deref().map_err(Clone::clone)
     }
 
     /// Label-correcting propagation. The destination's cells (`dest_cells`,
@@ -1041,8 +1049,9 @@ fn direction_at_cell(
     }
     let (row, col) = g.row_col(cell);
     let (gx, gy) = geometry::upwind_gradient(&g.grid, row, col, query);
-    if gx.hypot(gy) > 1e-12 {
-        return Some(unit(-gx, -gy));
+    let norm = gx.hypot(gy);
+    if norm > 1e-12 {
+        return Some((-gx / norm, -gy / norm));
     }
     steepest_descent(g, query, cell)
 }
@@ -1114,10 +1123,11 @@ fn interpolated_direction(
         let column = usize::from(tx >= 0.5);
         (sx, sy, sw) = sum(&|_, c| c == column);
     }
-    if sw <= 0.0 || sx.hypot(sy) <= 1e-6 * sw {
+    let norm = sx.hypot(sy);
+    if sw <= 0.0 || norm <= 1e-6 * sw {
         return None;
     }
-    Some(unit(sx, sy))
+    Some((sx / norm, sy / norm))
 }
 
 /// The error for a `None` from `direction_at_cell`: a bug, reported rather
@@ -1981,8 +1991,7 @@ mod tests {
             cell_size: 0.2,
             wall_influence_radius: 0.1,
         };
-        let (mut ff, dest) =
-            room_with_a_pillar(&narrow_band, [4., 4., 6., 6.], rect(9., 4., 10., 6.));
+        let (ff, dest) = room_with_a_pillar(&narrow_band, [4., 4., 6., 6.], rect(9., 4., 10., 6.));
         for x in [3.6, 3.6085, 3.8] {
             for off in [0.002, 0.005, 0.0085, 0.01] {
                 let (_, up) = ff.direction(R0, x, 5.0 + off, dest).unwrap();
@@ -2369,7 +2378,7 @@ mod tests {
             ff.set_default_speed(r, &same).unwrap();
         }
         assert!(
-            ff.destinations[dest.0].solution.is_none(),
+            ff.destinations[dest.0].solution.get().is_none(),
             "not invalidated"
         );
         assert_fields_close(&before, &all_travel_times(&mut ff, dest), 1.0);
@@ -2405,7 +2414,7 @@ mod tests {
         assert_eq!(ff.speed(R0, slowed).unwrap(), &half[..]);
         assert_eq!(ff.speed(R0, other).unwrap(), ff.default_speed(R0).unwrap());
         assert!(
-            ff.destinations[other.0].solution.is_some(),
+            ff.destinations[other.0].solution.get().is_some(),
             "other was invalidated"
         );
 
@@ -2431,7 +2440,10 @@ mod tests {
 
         let half = mapped_default(&ff, R0, |_, _, v| 0.5 * v);
         ff.set_default_speed(R0, &half).unwrap();
-        assert!(ff.destinations[dest.0].solution.is_some(), "invalidated");
+        assert!(
+            ff.destinations[dest.0].solution.get().is_some(),
+            "invalidated"
+        );
         assert_fields_close(&before, &all_travel_times(&mut ff, dest), 1.0);
     }
 
@@ -2441,7 +2453,10 @@ mod tests {
         let solved = ff.add_point_destination(R1, 19.0, 2.0).unwrap();
         let before = all_travel_times(&mut ff, solved);
         let mut clone = ff.clone();
-        let solution = |ff: &MultiRegionFloorfield| ff.destinations[solved.0].solution.clone();
+        let solution = |ff: &MultiRegionFloorfield| {
+            let solution = ff.destinations[solved.0].solution.get();
+            solution.map(|solution| Arc::clone(solution.as_ref().unwrap()))
+        };
         assert!(Arc::ptr_eq(
             &solution(&ff).unwrap(),
             &solution(&clone).unwrap()

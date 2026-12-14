@@ -62,7 +62,7 @@ fn add_exit(sim: &Simulation, outline: &[Xy], region_id: RegionId) -> StageId {
 
 /// A 5 x 5 room with a slit in its east wall, 6 cm wide and 2 m deep: wide enough for a thin agent
 /// to stand in, too narrow for a cell of the floor field, so no route leads out of it.
-fn room_with_a_slit() -> SingleRoom {
+pub fn room_with_a_slit() -> SingleRoom {
     let outline = [
         (0., 0.),
         (5., 0.),
@@ -76,7 +76,7 @@ fn room_with_a_slit() -> SingleRoom {
     from_polygon(ring(&outline), vec![])
 }
 
-const IN_THE_SLIT: Xy = (6.9, 2.5);
+pub const IN_THE_SLIT: Xy = (6.9, 2.5);
 /// Radius of an agent that fits into the slit.
 const THIN: f64 = 0.01;
 

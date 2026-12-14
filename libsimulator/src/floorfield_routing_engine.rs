@@ -136,8 +136,8 @@ impl From<floorfield::GridInfo> for GridInfo {
 /// Routes to registered areas along floor fields over the region graph. Every region has a default
 /// speed field, and every destination can override it per region.
 ///
-/// Destinations are solved when they are first asked for, which is why some queries need exclusive
-/// access. Clones share the solved ones, so cloning is cheap; they do not affect each other.
+/// Destinations are solved when they are first asked for. Clones share the solved ones, so cloning is
+/// cheap; they do not affect each other.
 #[derive(Clone)]
 pub struct FloorfieldRoutingEngine {
     field: MultiRegionFloorfield,
@@ -171,6 +171,18 @@ impl FloorfieldRoutingEngine {
             .map_err(floorfield_error)
     }
 
+    /// Solves `destination` now rather than when it is first asked for. If that fails, so do all
+    /// queries about it.
+    pub fn solve(&self, destination: DestinationId) -> Result<()> {
+        self.field
+            .solve_destination(destination)
+            .map_err(floorfield_error)
+    }
+
+    pub fn is_solved(&self, destination: DestinationId) -> bool {
+        self.field.is_solved(destination)
+    }
+
     /// Whether an agent can be routed from `location`: a walkable cell of its region's grid lies
     /// within two cells of it. [`Self::contains`], [`Self::travel_time`] and
     /// [`Self::get_orientation`] fail for a location where this is false, and for no other.
@@ -180,24 +192,20 @@ impl FloorfieldRoutingEngine {
     }
 
     /// Whether `location` lies in `destination`, to the engine's resolution.
-    pub fn contains(&mut self, location: &Location, destination: DestinationId) -> Result<bool> {
+    pub fn contains(&self, location: &Location, destination: DestinationId) -> Result<bool> {
         Ok(self.travel_time(location, destination)? == 0.0)
     }
 
     /// Travel time in seconds from `from` to `destination`: the value of the grid cell nearest to
     /// `from`, zero inside the destination, infinite if it cannot be reached from there.
-    pub fn travel_time(&mut self, from: &Location, destination: DestinationId) -> Result<f64> {
+    pub fn travel_time(&self, from: &Location, destination: DestinationId) -> Result<f64> {
         self.field
             .region_travel_time(from.region(), to_point(from.xy()), destination)
             .map_err(floorfield_error)
     }
 
     /// Unit vector from `from` along the route to `destination`. Zero once inside it.
-    pub fn get_orientation(
-        &mut self,
-        from: &Location,
-        destination: DestinationId,
-    ) -> Result<Vector> {
+    pub fn get_orientation(&self, from: &Location, destination: DestinationId) -> Result<Vector> {
         let direction = self
             .field
             .region_direction(from.region(), to_point(from.xy()), destination)
@@ -208,7 +216,7 @@ impl FloorfieldRoutingEngine {
     /// Travel times and directions to `destination` over the grid of `region`. Solves the destination
     /// on first use.
     pub fn travel_times(
-        &mut self,
+        &self,
         region: RegionId,
         destination: DestinationId,
     ) -> Result<TravelTimeGrid> {

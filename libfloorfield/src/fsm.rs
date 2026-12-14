@@ -39,49 +39,62 @@ pub fn solve_into(
             out[cell] = out[cell].min(t);
         }
     }
+    // Sweeping a row again has no effect unless it or a row next to it changed
+    // since. Only such rows are swept, which makes no difference to the result.
+    let mut pending = vec![true; height];
     // One round sweeps in all four orderings of rows and columns, so a wave
     // travelling in any direction is carried across the grid in one pass.
     // Rounds repeat until one changes nothing.
     loop {
-        let c0 = sweep(out, speed_field, width, height, cell_size, false, false);
-        let c1 = sweep(out, speed_field, width, height, cell_size, false, true);
-        let c2 = sweep(out, speed_field, width, height, cell_size, true, false);
-        let c3 = sweep(out, speed_field, width, height, cell_size, true, true);
-        if !(c0 | c1 | c2 | c3) {
+        let mut changed = false;
+        for (rows_rev, columns_rev) in ORDERINGS {
+            for row in iter_range(height, rows_rev) {
+                if !std::mem::take(&mut pending[row]) {
+                    continue;
+                }
+                if sweep_row(out, speed_field, row, width, height, cell_size, columns_rev) {
+                    pending[row.saturating_sub(1)..height.min(row + 2)].fill(true);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
             break;
         }
     }
 }
 
-/// One Gauss-Seidel pass over the grid, rows and columns in the given order.
+/// Whether the rows and whether the columns run backwards, for each sweep of a
+/// round.
+const ORDERINGS: [(bool, bool); 4] = [(false, false), (false, true), (true, false), (true, true)];
+
+/// One Gauss-Seidel pass over row `i`, its columns in the given order.
 /// Returns whether any cell was lowered.
-fn sweep(
+fn sweep_row(
     u: &mut [f32],
     speed: &[f32],
+    i: usize,
     width: usize,
     height: usize,
     cell_size: f32,
-    i_rev: bool,
     j_rev: bool,
 ) -> bool {
     let mut changed = false;
-    for i in iter_range(height, i_rev) {
-        for j in iter_range(width, j_rev) {
-            let idx = i * width + j;
-            let f = speed[idx];
-            if !is_walkable(f) {
-                continue; // obstacle or invalid (NaN) speed: never relaxed
-            }
-            let cost = cell_size / f;
-            let a = min_neighbor_x(u, i, j, width);
-            let b = min_neighbor_y(u, i, j, width, height);
-            let candidate = godunov_update(a, b, cost);
-            // Values only ever go down: that makes the sweeps converge, and it
-            // is what lets a warm start keep a valid upper bound.
-            if candidate < u[idx] {
-                u[idx] = candidate;
-                changed = true;
-            }
+    for j in iter_range(width, j_rev) {
+        let idx = i * width + j;
+        let f = speed[idx];
+        if !is_walkable(f) {
+            continue; // obstacle or invalid (NaN) speed: never relaxed
+        }
+        let cost = cell_size / f;
+        let a = min_neighbor_x(u, i, j, width);
+        let b = min_neighbor_y(u, i, j, width, height);
+        let candidate = godunov_update(a, b, cost);
+        // Values only ever go down: that makes the sweeps converge, and it
+        // is what lets a warm start keep a valid upper bound.
+        if candidate < u[idx] {
+            u[idx] = candidate;
+            changed = true;
         }
     }
     changed
@@ -250,6 +263,40 @@ mod tests {
                 "cell {i}: warm {a}, cold {b}"
             );
         }
+    }
+
+    /// Leaving out rows gives the same bits as sweeping all of them.
+    #[test]
+    fn sweeping_only_pending_rows_changes_nothing() {
+        let (w, h) = (40usize, 30usize);
+        let mut random = 1u32;
+        let speed: Vec<f32> = (0..w * h)
+            .map(|_| {
+                random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let value = (random >> 16) as f32 / 65536.0;
+                if value < 0.25 { 0.0 } else { value }
+            })
+            .collect();
+        let start = speed.iter().position(|&f| f > 0.0).unwrap();
+
+        let mut some_rows = vec![f32::INFINITY; w * h];
+        solve_into(&mut some_rows, &speed, &[(start as u32, 0.0)], w, h, 0.2);
+
+        let mut all_rows = vec![f32::INFINITY; w * h];
+        all_rows[start] = 0.0;
+        let mut rounds = 0;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            rounds += 1;
+            for (rows_rev, columns_rev) in ORDERINGS {
+                for row in iter_range(h, rows_rev) {
+                    changed |= sweep_row(&mut all_rows, &speed, row, w, h, 0.2, columns_rev);
+                }
+            }
+        }
+        assert!(rounds > 3, "too easy: {rounds} rounds");
+        assert_eq!(some_rows, all_rows);
     }
 
     /// Unequal seeds: a later seed is corrected if a cheaper route reaches it.

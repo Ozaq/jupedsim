@@ -22,7 +22,7 @@ use crate::{
 pub fn record_reached(
     agents: &mut [GenericAgent],
     previous: PreviousGeneration<'_>,
-    engine: &mut FloorfieldRoutingEngine,
+    engine: &FloorfieldRoutingEngine,
     stage_manager: &StageManager,
     time: f64,
     reached: &mut Vec<TargetReachedRecord>,

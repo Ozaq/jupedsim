@@ -39,7 +39,7 @@ impl World {
             location.unwrap(),
             CollisionFreeSpeedModelTordeux2016State::default(),
         );
-        stage.is_reached_by(&mut self.engine, &agent).unwrap()
+        stage.is_reached_by(&self.engine, &agent).unwrap()
     }
 }
 

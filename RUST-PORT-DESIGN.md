@@ -122,20 +122,25 @@ that this makes an error is a deviation and goes in the log.
 ## Threads
 
 **Workers.** `Simulation(worker_count=n)` lets up to `n` threads help the one that calls `iterate()`
-with the operational step. Nothing else is parallel. Results do not depend on `n`, bit for bit:
+with the operational step and the tactical one. Nothing else is parallel. Results do not depend on `n`,
+bit for bit:
 
-- An agent is computed from the current generation, which nobody changes meanwhile, and writes only to
-  its own place in the next one. Every agent has its own random numbers.
-- The calling thread starts alone, estimates the work from the first agents, and asks for as many
-  workers as have at least 30 us to take off it. So small crowds are stepped as without workers, and
-  there is no list of which model is slow.
+- In the operational step, an agent is computed from the current generation, which nobody changes
+  meanwhile, and writes only to its own place in the next one. Every agent has its own random numbers.
+- In the tactical step, the floor fields that are needed and not solved yet are solved first, each on one
+  thread. Then the directions are looked up, which changes nothing, and handed to the agents one by one on
+  the calling thread. It asks again for those that could not be found, so the first agent in order fails.
+  Agents steered to a location are left to it, too: CGAL's shortest path trees are not `Sync`.
+- The agents are divided by `Workers::try_for_each`. The calling thread starts alone, estimates the work
+  from the first agents, and asks for as many workers as have at least 30 us to take off it. So small
+  crowds are stepped as without workers, and there is no list of which model is slow.
 - The agents are divided into 16 parts per thread. Threads take the next part when they are done with
   one. Parts are taken in order, so when one fails, all parts before it are computed.
 - What agents log is kept by part. The calling thread hands it to the callbacks afterwards, part by
   part, up to the first agent that failed or panicked, and fails like that one.
 - `supports_parallel_step` is false for models written in Python, also if they delegate to a built-in
-  one. So neighbor mappers never run on a worker. It is true for a `Model`, and false for what
-  implements `OperationalModel` itself unless it says otherwise.
+  one, and the operational step is not divided then. So neighbor mappers never run on a worker. It is
+  true for a `Model`, and false for what implements `OperationalModel` itself unless it says otherwise.
 - The threads (rayon) are shared by all simulations with the same `n`, start when first needed and
   end with the last of these simulations. Nobody joins them, so a simulation can be dropped
   anywhere.
@@ -163,7 +168,7 @@ re-entered, like those that change the simulation. Whatever has an effect on lat
 copied: a new field of `Simulation` has to appear in `fork_with`, which the compiler checks, and a
 model has to be `Clone` without sharing anything that changes. Two things are shared: the geometry,
 and the grids, speed fields and solved destinations of the floor field, which are behind `Arc`s and
-replaced, not changed, when there is another owner. The shortest path tree is built anew.
+replaced, not changed, when there is another owner. The shortest path trees are built anew.
 
 A model written in Python is copied with `copy.deepcopy`, together with the states of all agents and
 in one call, so that references between them stay. Sharing the model would be wrong without anybody
