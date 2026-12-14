@@ -418,6 +418,8 @@ fn geometry_gives_the_same_bits_as_the_cpp_version() {
     let mut differing = BTreeMap::new();
     // What the C++ version could not answer.
     let mut unanswered: BTreeMap<_, usize> = BTreeMap::new();
+    // What it answered wrongly. The recording has the right answer.
+    let mut corrected = 0;
     for line in lines.lines() {
         let line = line.unwrap();
         let (question, expected) = line.split_once(" =>").expect("a question and its answer");
@@ -444,10 +446,17 @@ fn geometry_gives_the_same_bits_as_the_cpp_version() {
             *unanswered.entry(format!("{command} rejected")).or_default() += 1;
             continue;
         }
+        let expected = match expected.strip_prefix("!lost ") {
+            Some(right) => {
+                corrected += 1;
+                right
+            }
+            None => expected,
+        };
         if expected.starts_with('!') {
             // Crashes and hangs are only recorded on request, see --wild.
             let is_own_recording = env::var_os("JPS_GEOMETRY_VECTORS").is_none();
-            assert!(!is_own_recording || expected == "!lost", "{line}");
+            assert!(!is_own_recording, "{line}");
             let key = format!(
                 "{command} {expected} -> {}",
                 full.split(' ').next().unwrap()
@@ -469,6 +478,6 @@ fn geometry_gives_the_same_bits_as_the_cpp_version() {
             }
         }
     }
-    println!("compared: {compared:?}\nunanswered: {unanswered:#?}");
+    println!("compared: {compared:?}\ncorrected: {corrected}\nunanswered: {unanswered:#?}");
     assert_eq!(differing, BTreeMap::new(), "of {compared:?}");
 }

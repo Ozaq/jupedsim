@@ -1158,8 +1158,9 @@ void parts()
             const bool is_crossed = std::any_of(
                 segments.begin(), segments.end(), [&](const auto& w) { return intersects(s, w); });
             if(grid.intersects_any(s) != is_crossed) {
-                words << "!lost"; // C10 and C17 in RUST-PORT-LOG.md
-                return;
+                // The grid loses a wall, see C10 and C17 in RUST-PORT-LOG.md. What follows is
+                // what all walls say.
+                words << "!lost";
             }
             words << is_crossed;
         });
