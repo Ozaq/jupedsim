@@ -19,7 +19,7 @@ except for one list of pybind11 exceptions in `test_stubs.py`.
 | Own tests of the core, lines | 7,800 | 11,000 |
 | Build from scratch on this Mac | 2:03 min with tests | about 0:55 min |
 | Wheels per system | 3 | 1 (abi3, 2.3 MB) |
-| 1000 agents, built-in models, cycles per step | 1 | 0.66 (centrifugal force) to 0.76 (motivation) |
+| 1000 agents, built-in models, time per step | 1 | 0.46 (warp driver) to 0.65 (motivation) on one thread, 0.12 to 0.25 with 4 workers |
 
 In favour: same structure as before, no `unsafe` outside the glue, crashes and hangs of the C++ are
 errors now, one build command, behaviour that does not depend on the compiler (the last bits of the
@@ -50,6 +50,10 @@ Agents do not judge whether the team wants to own this code.
 
 The main session planned, reviewed, merged, checked everything again, and wrote the CI and the last
 fixes.
+
+**After the port** the code was improved, see "After the port: improvements": typed models with a guide for
+new ones, no invalid ids, `fork()`, `worker_count`, `iterate()` without the GIL, property tests, a thread
+sanitizer. The results are still those of the C++, bit for bit, with any number of workers.
 
 **Open before this could be merged**
 
@@ -456,4 +460,42 @@ its memory is limited now.
 
 Checked by the main session: the diffs of solver, grid, tactical step and trees; golden scenarios with 0, 4 and 8 workers; 426 new
 random simulations against the C++ (185,650 results), recorded until the C++ hung or the time limit of two minutes; all tests.
+
+### Final review and state
+**Review** (fable, 31 min, 154 tool calls, 237k tokens). Results: nothing found that depends on workers, forks, history or ids; its own
+random scenarios compared C++, Rust, and Rust with random workers and forks for all models. Threads: three real defects that
+the main session had overlooked when it read that code. Fixed (opus, 53 min), each with a test that failed before:
+
+- A deadlock: a worker logged that the trace file cannot be written, and the callback waited for the GIL held by the thread that waited for
+  the worker. Workers never log now, by construction.
+- Simulations with the same `worker_count` waited for each other's work in the shared pool: 155 ms instead of 2. The threads help one
+  simulation at a time now, others go on alone (7 ms in the same test).
+- `reached_targets()` had duplicates if another thread added agents during an iteration.
+
+Also: `close()` frees models that refer to their simulation; a way to force the parallel path in tests, which fail now in six ways of
+breaking it; CI compares 4 workers with the C++ as well; better docs for threads, forks of the process, subclasses.
+
+**Checks of the final state** by the main session: 587 Rust tests (release; the fixing agent also with overflow checks), 1538 Python tests, golden
+scenarios identical with 0 and 4 workers, the reviewer's scripts, 214 more rounds of the stress test with threads and forks.
+
+**Final measurement**, 1000 agents, ms per step, medians of 7 alternating runs, M1 with 4 fast cores and some other load:
+
+| Model | C++ | Rust | 2 workers | 4 workers |
+|---|---|---|---|---|
+| Collision free speed | 1.82 | 1.13 (1.6x) | 0.47 (3.9x) | 0.40 (4.5x) |
+| Tordeux 2016 | 1.80 | 1.12 (1.6x) | 0.47 (3.8x) | 0.40 (4.5x) |
+| Motivation | 2.06 | 1.33 (1.5x) | 0.55 (3.7x) | 0.45 (4.6x) |
+| Anticipation velocity | 1.76 | 1.02 (1.7x) | 0.43 (4.1x) | 0.37 (4.7x) |
+| Social force | 1.37 | 0.85 (1.6x) | 0.38 (3.6x) | 0.35 (4.0x) |
+| Centrifugal force | 3.49 | 2.11 (1.7x) | 0.84 (4.2x) | 0.64 (5.4x) |
+| Warp driver | 23.33 | 10.77 (2.2x) | 4.01 (5.8x) | 2.86 (8.2x) |
+
+Cycles on one thread, less sensitive to other load: 0.46 to 0.65 of the C++.
+
+**What the C++ could take over** without changing results: the solver sweeping only rows that can still change (in `libfloorfield`, which it
+shares), keeping the path trees of all steering locations, positions in the neighborhood grid (but in the old order),
+computing the warps once per sample or neighbor, looking up the clearance once per agent.
+
+**Open**: the points under "Result"; steered agents on workers; the records of an agent added at its target right after a failed iteration (same in
+the C++); CLAUDE.md still says that models implement `OperationalModel`, now it is `Model`.
 
