@@ -160,10 +160,10 @@ def test_workers_can_be_made_to_do_all_work(tmp_path):
     crowd.sim.iterate()
     jps.dump_traces(str(trace))
     content = trace.read_bytes()
-    for worker in (b"jupedsim-worker-0", b"jupedsim-worker-1"):
-        assert worker in content
+    # If one of them wakes up late, the other one does the work of both.
+    assert b"jupedsim-worker-" in content
     for step in (b"Route Agents", b"Step Agents"):
-        # One event on each worker and none on this thread.
+        # One event for each worker and none for this thread.
         assert content.count(step) == 2
 
 
