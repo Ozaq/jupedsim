@@ -1,0 +1,575 @@
+diff --git a/python_bindings_jupedsim/geometry.rs b/python_bindings_jupedsim/geometry.rs
+index cf20a34..794a6ad 100644
+--- a/python_bindings_jupedsim/geometry.rs
++++ b/python_bindings_jupedsim/geometry.rs
+@@ -64,9 +64,14 @@ impl PyGeometry {
+     ///     KeyError: If no region has this id or name.
+     ///     TypeError: If ``key`` is neither an int nor a str.
+     fn region(&self, key: &Bound<'_, PyAny>) -> PyResult<PyRegion> {
+-        if key.is_instance_of::<PyInt>() && !key.is_instance_of::<PyBool>() {
++        // PROTOTYPE: whatever is an index, e.g. the numpy integers of `agent_arrays()`.
++        let is_index = !key.is_instance_of::<PyBool>()
++            && !key.is_instance_of::<PyString>()
++            && (key.is_instance_of::<PyInt>() || key.hasattr("__index__")?);
++        if is_index {
++            let index = key.call_method0("__index__")?;
+             // What does not fit into an usize is no id either.
+-            return match key.extract::<usize>() {
++            return match index.extract::<usize>() {
+                 Ok(id) if id < self.0.region_count() => Ok(PyRegion::of(&self.0, RegionId(id))),
+                 _ => Err(not_found(format!("no region with id {}", key.str()?))),
+             };
+diff --git a/python_bindings_jupedsim/operational_model_state.rs b/python_bindings_jupedsim/operational_model_state.rs
+index ec6a3a8..c818068 100644
+--- a/python_bindings_jupedsim/operational_model_state.rs
++++ b/python_bindings_jupedsim/operational_model_state.rs
+@@ -3,7 +3,7 @@
+ 
+ use pyo3::prelude::*;
+ use simulator::{
+-    generic_agent::AgentId,
++    generic_agent::{AgentId, GenericAgent},
+     kernel::Vector,
+     operational_models::{AgentState, CustomModelState, ModelState, OperationalModelState},
+ };
+@@ -93,6 +93,17 @@ pub trait Field: Load + Copy {
+     type Python;
+ 
+     fn to_python(self) -> Self::Python;
++
++    // PROTOTYPE: the field as columns of numbers, for all agents at once.
++
++    /// The names of the columns that the field `name` fills.
++    fn column_names(name: &str, names: &mut Vec<String>);
++
++    /// Appends the value to its columns, the first of which is `columns[*next]`.
++    fn push(self, columns: &mut [Vec<f64>], next: &mut usize);
++
++    /// Sets the field from one number. `false` if it does not consist of one.
++    fn assign(&mut self, value: f64) -> bool;
+ }
+ 
+ impl Field for f64 {
+@@ -101,6 +112,20 @@ impl Field for f64 {
+     fn to_python(self) -> Self {
+         self
+     }
++
++    fn column_names(name: &str, names: &mut Vec<String>) {
++        names.push(name.to_owned());
++    }
++
++    fn push(self, columns: &mut [Vec<f64>], next: &mut usize) {
++        columns[*next].push(self);
++        *next += 1;
++    }
++
++    fn assign(&mut self, value: f64) -> bool {
++        *self = value;
++        true
++    }
+ }
+ 
+ impl Field for i32 {
+@@ -109,6 +134,21 @@ impl Field for i32 {
+     fn to_python(self) -> Self {
+         self
+     }
++
++    fn column_names(name: &str, names: &mut Vec<String>) {
++        names.push(name.to_owned());
++    }
++
++    fn push(self, columns: &mut [Vec<f64>], next: &mut usize) {
++        columns[*next].push(f64::from(self));
++        *next += 1;
++    }
++
++    fn assign(&mut self, value: f64) -> bool {
++        // Whole numbers only; the caller has checked the range of an i32.
++        *self = value as Self;
++        f64::from(*self) == value
++    }
+ }
+ 
+ impl Field for Vector {
+@@ -117,6 +157,21 @@ impl Field for Vector {
+     fn to_python(self) -> (f64, f64) {
+         xy(self)
+     }
++
++    fn column_names(name: &str, names: &mut Vec<String>) {
++        names.push(format!("{name}_x"));
++        names.push(format!("{name}_y"));
++    }
++
++    fn push(self, columns: &mut [Vec<f64>], next: &mut usize) {
++        columns[*next].push(self.x);
++        columns[*next + 1].push(self.y);
++        *next += 2;
++    }
++
++    fn assign(&mut self, _value: f64) -> bool {
++        false
++    }
+ }
+ 
+ /// Defines the Python class of the state of a built-in model.
+@@ -144,6 +199,36 @@ macro_rules! state_class {
+         impl $class {
+             pub const NAME: &'static str = $name;
+             pub const FIELDS: &'static [&'static str] = &[$(stringify!($python)),*];
++
++            // PROTOTYPE, see `Field`.
++            pub fn column_names() -> Vec<String> {
++                let mut names = Vec::new();
++                $(<$type as $crate::operational_model_state::Field>::column_names(
++                    stringify!($python),
++                    &mut names,
++                );)*
++                names
++            }
++
++            pub fn push_columns(state: &$state, columns: &mut [Vec<f64>]) {
++                let mut next = 0;
++                $($crate::operational_model_state::Field::push(
++                    state.$field,
++                    columns,
++                    &mut next,
++                );)*
++            }
++
++            /// `None` if there is no field `name`, `Some(false)` if it does not take `value`.
++            pub fn set_column(state: &mut $state, name: &str, value: f64) -> Option<bool> {
++                $(if name == stringify!($python) {
++                    return Some($crate::operational_model_state::Field::assign(
++                        &mut state.$field,
++                        value,
++                    ));
++                })*
++                None
++            }
+         }
+ 
+         #[pymethods]
+@@ -217,6 +302,36 @@ macro_rules! built_in_states {
+             }
+         }
+ 
++        /// PROTOTYPE: the fields of the states of all agents, each as a column. Nothing for a model
++        /// written in Python, whose states are any objects.
++        pub fn state_columns(agents: &[GenericAgent]) -> Vec<(String, Vec<f64>)> {
++            match agents.first().map(|agent| &agent.state) {
++                $(Some(OperationalModelState::$variant(_)) => {
++                    let names = $class::column_names();
++                    let mut columns = vec![Vec::with_capacity(agents.len()); names.len()];
++                    for agent in agents {
++                        if let OperationalModelState::$variant(state) = &agent.state {
++                            $class::push_columns(state, &mut columns);
++                        }
++                    }
++                    names.into_iter().zip(columns).collect()
++                })*
++                Some(OperationalModelState::CustomModel(_)) | None => Vec::new(),
++            }
++        }
++
++        /// PROTOTYPE: sets the field `name` of a state, see `set_column` of the state classes.
++        pub fn set_state_column(
++            state: &mut OperationalModelState,
++            name: &str,
++            value: f64,
++        ) -> Option<bool> {
++            match state {
++                $(OperationalModelState::$variant(state) => $class::set_column(state, name, value),)*
++                OperationalModelState::CustomModel(_) => None,
++            }
++        }
++
+         /// `state` as an object of its own. A custom state is wrapped.
+         pub fn own_state_to_python(
+             py: Python<'_>,
+diff --git a/python_bindings_jupedsim/simulation.rs b/python_bindings_jupedsim/simulation.rs
+index 9e17b7f..d0ee12d 100644
+--- a/python_bindings_jupedsim/simulation.rs
++++ b/python_bindings_jupedsim/simulation.rs
+@@ -11,9 +11,10 @@ use pyo3::{
+     exceptions::{PyTypeError, PyValueError},
+     intern,
+     prelude::*,
+-    types::PyTuple,
++    types::{PyDict, PyTuple},
+ };
+ use simulator::{
++    generic_agent::GenericAgent,
+     geometry::{Location, RegionId},
+     id_and_name::id_and_name,
+     operational_models::{OperationalModelState, OperationalModelType},
+@@ -32,6 +33,7 @@ use crate::{
+     errors::{call, call_detached, from_exception, invalid_value},
+     geometry::PyGeometry,
+     gil_share::GilShare,
++    operational_model_state::{set_state_column, state_columns},
+     python_model::{PyOperationalModel, PythonModel, SimulationLink},
+     records::Records,
+     routing::{PyFloorfieldOptions, PyLocation, PySpeedGrid, PyTravelTimeGrid, array},
+@@ -488,6 +490,90 @@ impl PySimulation {
+         ))
+     }
+ 
++    /// PROTOTYPE: what is known of every agent, as arrays with one entry per agent, by ascending id.
++    fn agent_arrays<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
++        type Columns = Vec<(String, Vec<f64>)>;
++        type Integers = Vec<(&'static str, Vec<i64>)>;
++        let (integers, flags, numbers): (Integers, Vec<bool>, Columns) =
++            self.simulation.call(|simulation| {
++                let agents = simulation.agents()?;
++                let integer = |f: &dyn Fn(&GenericAgent) -> i64| agents.iter().map(f).collect();
++                let number = |f: &dyn Fn(&GenericAgent) -> f64| agents.iter().map(f).collect();
++                let integers = vec![
++                    ("id", integer(&|agent| agent.id.get() as i64)),
++                    ("region_id", integer(&|a| a.location.region().0 as i64)),
++                    // -1: steered to a location, on no route.
++                    (
++                        "target_id",
++                        integer(&|a| a.stage_id().map_or(-1, |id| id.get() as i64)),
++                    ),
++                    (
++                        "route_id",
++                        integer(&|a| a.route_id().map_or(-1, |id| id.get() as i64)),
++                    ),
++                ];
++                let mut numbers: Columns = vec![
++                    ("x".to_owned(), number(&|a| a.location.xy().x)),
++                    ("y".to_owned(), number(&|a| a.location.xy().y)),
++                    ("z".to_owned(), number(&|a| a.location.z())),
++                    (
++                        "route_orientation_x".to_owned(),
++                        number(&|a| a.route_orientation.x),
++                    ),
++                    (
++                        "route_orientation_y".to_owned(),
++                        number(&|a| a.route_orientation.y),
++                    ),
++                ];
++                numbers.extend(state_columns(&agents));
++                let flags = agents.iter().map(|agent| agent.leaving).collect();
++                Ok((integers, flags, numbers))
++            })?;
++        let arrays = PyDict::new(py);
++        for (name, values) in integers {
++            arrays.set_item(name, array(py, [values.len()], &values)?)?;
++        }
++        arrays.set_item("leaving", array(py, [flags.len()], &flags)?)?;
++        for (name, values) in numbers {
++            arrays.set_item(name, array(py, [values.len()], &values)?)?;
++        }
++        Ok(arrays)
++    }
++
++    /// PROTOTYPE: sets the field `name` of the states of the agents `ids` to `values`, one each.
++    /// Nothing is changed if an agent or the field does not exist.
++    fn set_agent_states(&self, ids: Vec<u64>, name: &str, values: Vec<f64>) -> PyResult<()> {
++        if ids.len() != values.len() {
++            return Err(invalid_value(format!(
++                "{} values for {} agents",
++                values.len(),
++                ids.len()
++            )));
++        }
++        self.simulation.call(|simulation| {
++            for &id in &ids {
++                simulation.agent_again(id.into())?;
++            }
++            for (&id, &value) in ids.iter().zip(&values) {
++                let mut agent = simulation.agent_again_mut(id.into())?;
++                match set_state_column(&mut agent.state, name, value) {
++                    Some(true) => {}
++                    Some(false) => {
++                        return Err(simulator::Error::InvalidValue(format!(
++                            "The field '{name}' cannot be set to {value} for all agents at once."
++                        )));
++                    }
++                    None => {
++                        return Err(simulator::Error::InvalidValue(format!(
++                            "The states of this model have no field '{name}'."
++                        )));
++                    }
++                }
++            }
++            Ok(())
++        })
++    }
++
+     fn agent(slf: &Bound<'_, Self>, agent_id: Arg<u64>) -> PyResult<PyAgent> {
+         PyAgent::new(slf, agent_id.0.into())
+     }
+diff --git a/python_modules/jupedsim/jupedsim/pyjupedsim.pyi b/python_modules/jupedsim/jupedsim/pyjupedsim.pyi
+index e3495c1..50bddaf 100644
+--- a/python_modules/jupedsim/jupedsim/pyjupedsim.pyi
++++ b/python_modules/jupedsim/jupedsim/pyjupedsim.pyi
+@@ -1833,6 +1833,17 @@ class _Simulation:
+         numpy.typing.NDArray[numpy.float64],
+         numpy.typing.NDArray[numpy.uint64],
+     ]: ...
++    def agent_arrays(self) -> dict[str, numpy.typing.NDArray[typing.Any]]:
++        """
++        PROTOTYPE: what is known of every agent, as arrays with one entry per agent, by ascending id.
++        """
++    def set_agent_states(
++        self, ids: list[int], name: str, values: list[float]
++    ) -> None:
++        """
++        PROTOTYPE: sets the field `name` of the states of the agents `ids` to `values`, one each.
++        Nothing is changed if an agent or the field does not exist.
++        """
+     def agent_named(self, name: str) -> int | None: ...
+     def agents_in_polygon(
+         self,
+diff --git a/python_modules/jupedsim/jupedsim/simulation.py b/python_modules/jupedsim/jupedsim/simulation.py
+index 5612a08..d7de15e 100644
+--- a/python_modules/jupedsim/jupedsim/simulation.py
++++ b/python_modules/jupedsim/jupedsim/simulation.py
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: LGPL-3.0-or-later
+ 
+ import copy
++import operator
+ import types
+ from collections.abc import Iterator, Sequence
+ from typing import Any, Self, TypeVar
+@@ -828,11 +829,7 @@ class Simulation:
+             if agent_id is None:
+                 raise NotFoundError(f"no agent named {key!r}")
+             return Agent(self, agent_id)
+-        # The native lookup crashes on anything but an int.
+-        if isinstance(key, bool) or not isinstance(key, int):
+-            raise InvalidTypeError(
+-                f"key must be an agent id or name, got {type(key).__name__}"
+-            )
++        key = self._as_id(key, "an agent")
+         # Fails on a closed simulation with its own error.
+         if not self._obj.has_agent(key):
+             raise NotFoundError(f"no agent with id {key}")
+@@ -875,15 +872,71 @@ class Simulation:
+                 if handle.name == key:
+                     return handle
+             raise NotFoundError(f"no {kind} named {key!r}")
+-        if isinstance(key, bool) or not isinstance(key, int):
+-            raise InvalidTypeError(
+-                f"key must be a {kind} id or name, got {type(key).__name__}"
+-            )
++        key = self._as_id(key, f"a {kind}")
+         for handle in handles:
+             if handle.id == key:
+                 return handle
+         raise NotFoundError(f"no {kind} with id {key}")
+ 
++    @staticmethod
++    def _as_id(key: object, what: str) -> int:
++        # PROTOTYPE: any integer is an id, also the numpy integers that
++        # agent_locations() and agent_arrays() return. A bool is not.
++        if isinstance(key, bool) or not hasattr(key, "__index__"):
++            raise InvalidTypeError(
++                f"key must be {what} id or name, got {type(key).__name__}"
++            )
++        return operator.index(key)  # type: ignore[call-overload]
++
++    def agent_arrays(self) -> dict[str, npt.NDArray[Any]]:
++        """Everything known of all agents, as arrays. PROTOTYPE.
++
++        One entry per agent in every array, by ascending agent id, so row ``i`` of
++        every array belongs to the same agent. The arrays are copies.
++
++        .. code:: python
++
++            data = sim.agent_arrays()
++            slow = data["id"][data["desired_speed"] < 1.0]
++            df = pandas.DataFrame(data)
++
++        Returns:
++            ``id``, ``region_id``, ``target_id`` and ``route_id`` (-1 for an
++            agent that is steered to a location), ``leaving``, ``x``, ``y``,
++            ``z``, ``route_orientation_x`` and ``route_orientation_y``, and, for
++            built-in models, one array per field of the model state, e.g.
++            ``desired_speed``; fields that are vectors as ``orientation_x``
++            and ``orientation_y``.
++        """
++        return self._obj.agent_arrays()
++
++    def set_agent_states(self, ids: npt.ArrayLike, **fields: npt.ArrayLike) -> None:
++        """Set fields of the model states of many agents at once. PROTOTYPE.
++
++        .. code:: python
++
++            data = sim.agent_arrays()
++            on_stairs = data["region_id"] == stairs.id
++            sim.set_agent_states(data["id"][on_stairs], desired_speed=0.7)
++            sim.set_agent_states(data["id"], desired_speed=speeds)
++
++        Args:
++            ids: Ids of the agents.
++            **fields: For every field one value per agent, or one for all.
++                Built-in models only, and fields that are numbers.
++
++        Raises:
++            KeyError: if an agent does not exist. Nothing is changed then.
++            ValueError: if the model state has no such field.
++        """
++        ids = np.atleast_1d(np.asarray(ids))
++        if ids.size and not np.issubdtype(ids.dtype, np.integer):
++            raise InvalidTypeError(f"ids must be integers, got {ids.dtype}")
++        id_list = ids.astype(np.uint64).tolist()
++        for name, values in fields.items():
++            values = np.broadcast_to(np.asarray(values, dtype=float), ids.shape)
++            self._obj.set_agent_states(id_list, name, values.tolist())
++
+     def _own(self, handle: object, kind: type[_Handle], what: str) -> _Handle:
+         """``handle``, checked to be a ``kind`` of this simulation."""
+         if not isinstance(handle, kind):
+diff --git a/python_modules/jupedsim/tests/test_agent_arrays.py b/python_modules/jupedsim/tests/test_agent_arrays.py
+new file mode 100644
+index 0000000..b3ac99e
+--- /dev/null
++++ b/python_modules/jupedsim/tests/test_agent_arrays.py
+@@ -0,0 +1,140 @@
++# SPDX-License-Identifier: LGPL-3.0-or-later
++"""PROTOTYPE: reading and setting all agents at once."""
++
++import jupedsim as jps
++import numpy as np
++import pytest
++import shapely
++
++
++def _simulation(model=None, state=None, count=6):
++    builder = jps.GeometryBuilder()
++    room = builder.add_region(polygon=shapely.box(0, 0, 10, 10), height=0.0)
++    sim = jps.Simulation(
++        model=model or jps.CollisionFreeSpeedModel(), geometry=builder.build()
++    )
++    exit_ = sim.add_target(jps.Exit([(shapely.box(9, 4, 10, 6), room)]))
++    route = sim.add_route([jps.FixedTransition(jps.AGENT_LOCATION, exit_)])
++    for i in range(count):
++        kwargs = {} if state is None else {"state": state()}
++        sim.add_agent(room.at(1 + i % 3, 2 + 2 * (i // 3)), route=route, **kwargs)
++    return sim, room, exit_, route
++
++
++def test_arrays_agree_with_the_handles():
++    sim, room, exit_, route = _simulation()
++    steered = sim.add_agent(room.at(6, 8), steer_to=room.at(7, 8))
++    sim.iterate(20)
++    data = sim.agent_arrays()
++    agents = list(sim.agents())
++    assert data["id"].tolist() == [a.id for a in agents] == sorted(data["id"])
++    assert data["id"].dtype == data["region_id"].dtype == np.int64
++    for i, agent in enumerate(agents):
++        location = agent.location
++        assert (data["x"][i], data["y"][i], data["z"][i]) == (
++            location.x,
++            location.y,
++            location.z,
++        )
++        assert data["region_id"][i] == location.region_id
++        assert data["leaving"][i] == agent.leaving
++        orientation = agent.state.orientation
++        assert (data["orientation_x"][i], data["orientation_y"][i]) == orientation
++        assert data["desired_speed"][i] == agent.state.desired_speed
++        route_orientation = agent.route_orientation
++        assert data["route_orientation_x"][i] == route_orientation[0]
++    assert data["target_id"].tolist() == [exit_.id] * 6 + [-1]
++    assert data["route_id"].tolist() == [route.id] * 6 + [-1]
++    assert sim.agent(data["id"][-1]) == steered
++
++
++@pytest.mark.parametrize(
++    "model, state",
++    [
++        (jps.CollisionFreeSpeedModelTordeux2016, jps.CollisionFreeSpeedModelTordeux2016State),
++        (jps.MotivationCollisionFreeSpeedModel, jps.MotivationCollisionFreeSpeedModelState),
++        (jps.AnticipationVelocityModel, jps.AnticipationVelocityModelState),
++        (jps.GeneralizedCentrifugalForceModel, jps.GeneralizedCentrifugalForceModelState),
++        (jps.SocialForceModel, jps.SocialForceModelState),
++        (jps.WarpDriverModel, jps.WarpDriverModelState),
++    ],
++)
++def test_every_number_of_every_state_is_a_column(model, state):
++    sim, *_ = _simulation(model(), state, count=2)
++    data = sim.agent_arrays()
++    agent = next(sim.agents())
++    for name in dir(state):
++        if name.startswith("_"):
++            continue
++        value = getattr(agent.state, name)
++        if isinstance(value, tuple):
++            # SocialForceModelState.orientation is computed, not a field.
++            if f"{name}_x" in data:
++                assert (data[f"{name}_x"][0], data[f"{name}_y"][0]) == value
++        else:
++            assert data[name][0] == value
++
++
++def test_set_many_states_at_once_is_what_the_loop_does():
++    def run(set_speeds):
++        sim, *_ = _simulation()
++        sim.iterate(10)
++        set_speeds(sim, np.linspace(0.5, 1.5, 6))
++        sim.iterate(200)
++        return sim.agent_locations()[1]
++
++    def with_loop(sim, speeds):
++        for agent, speed in zip(sim.agents(), speeds.tolist()):
++            agent.state.desired_speed = speed
++
++    def at_once(sim, speeds):
++        sim.set_agent_states(sim.agent_arrays()["id"], desired_speed=speeds)
++
++    assert run(with_loop).tobytes() == run(at_once).tobytes()
++
++
++def test_one_value_for_some_agents():
++    sim, *_ = _simulation()
++    ids = sim.agent_arrays()["id"]
++    sim.set_agent_states(ids[::2], desired_speed=0.4, radius=0.15)
++    data = sim.agent_arrays()
++    assert data["desired_speed"].tolist() == [0.4, 1.2, 0.4, 1.2, 0.4, 1.2]
++    assert data["radius"][0] == 0.15 != data["radius"][1]
++
++
++def test_nothing_is_set_if_an_agent_or_the_field_is_missing():
++    sim, *_ = _simulation()
++    ids = sim.agent_arrays()["id"]
++    with pytest.raises(KeyError):
++        sim.set_agent_states([*ids, 10**9], desired_speed=0.4)
++    with pytest.raises(ValueError, match="no field 'v0'"):
++        sim.set_agent_states(ids, v0=0.4)
++    with pytest.raises(TypeError, match="ids must be integers"):
++        sim.set_agent_states([1.5], desired_speed=0.4)
++    assert set(sim.agent_arrays()["desired_speed"]) == {1.2}
++
++
++def test_numpy_integers_are_ids():
++    sim, room, exit_, route = _simulation()
++    ids, _, region_ids = sim.agent_locations()
++    assert sim.agent(ids[0]).id == ids[0]
++    assert sim.geometry.region(region_ids[0]) == room
++    assert sim.target(np.int64(exit_.id)) == exit_
++    assert sim.route(np.uint64(route.id)) == route
++    for no_id in (True, 1.0, None):
++        with pytest.raises(TypeError):
++            sim.agent(no_id)
++    with pytest.raises(TypeError):
++        sim.geometry.region(True)
++
++
++def test_custom_models_have_no_state_columns():
++    class Model(jps.CustomOperationalModel):
++        def compute_next_state(self, state, step):
++            return dict(state), (0.0, 0.0)
++
++    sim, *_ = _simulation(Model(), dict, count=2)
++    assert "desired_speed" not in sim.agent_arrays()
++    assert len(sim.agent_arrays()["x"]) == 2
++    with pytest.raises(ValueError, match="no field"):
++        sim.set_agent_states(sim.agent_arrays()["id"], desired_speed=1.0)

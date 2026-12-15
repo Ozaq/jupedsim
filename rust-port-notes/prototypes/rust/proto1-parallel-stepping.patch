@@ -1,0 +1,447 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 53e6868..fd8ea7f 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -100,6 +100,31 @@ dependencies = [
+  "unicode-width",
+ ]
+ 
++[[package]]
++name = "crossbeam-deque"
++version = "0.8.8"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
++dependencies = [
++ "crossbeam-epoch",
++ "crossbeam-utils",
++]
++
++[[package]]
++name = "crossbeam-epoch"
++version = "0.9.21"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
++dependencies = [
++ "crossbeam-utils",
++]
++
++[[package]]
++name = "crossbeam-utils"
++version = "0.8.23"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
++
+ [[package]]
+ name = "cxx"
+ version = "1.0.206"
+@@ -162,6 +187,12 @@ dependencies = [
+  "syn",
+ ]
+ 
++[[package]]
++name = "either"
++version = "1.19.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
++
+ [[package]]
+ name = "equivalent"
+ version = "1.0.3"
+@@ -507,6 +538,26 @@ version = "0.2.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "60a357793950651c4ed0f3f52338f53b2f809f32d83a07f72909fa13e4c6c1e3"
+ 
++[[package]]
++name = "rayon"
++version = "1.12.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
++dependencies = [
++ "either",
++ "rayon-core",
++]
++
++[[package]]
++name = "rayon-core"
++version = "1.13.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
++dependencies = [
++ "crossbeam-deque",
++ "crossbeam-utils",
++]
++
+ [[package]]
+ name = "robust"
+ version = "1.2.0"
+@@ -579,6 +630,7 @@ dependencies = [
+  "atomic_refcell",
+  "cgal-glue",
+  "floorfield",
++ "rayon",
+  "robust",
+  "thiserror",
+ ]
+diff --git a/libsimulator/Cargo.toml b/libsimulator/Cargo.toml
+index 48cebfb..818fc80 100644
+--- a/libsimulator/Cargo.toml
++++ b/libsimulator/Cargo.toml
+@@ -36,5 +36,6 @@ workspace = true
+ atomic_refcell = "0.1"
+ cgal-glue = { path = "../libcgal" }
+ floorfield = { path = "../libfloorfield" }
++rayon = "1.10"
+ robust = "1.2"
+ thiserror = "2.0"
+diff --git a/libsimulator/src/agent_generations.rs b/libsimulator/src/agent_generations.rs
+index 5fb415a..b9abbd9 100644
+--- a/libsimulator/src/agent_generations.rs
++++ b/libsimulator/src/agent_generations.rs
+@@ -1,9 +1,12 @@
+ // SPDX-License-Identifier: LGPL-3.0-or-later
+ 
++use rayon::prelude::*;
++
+ use crate::{
+     error::Result,
+     generic_agent::{AgentId, GenericAgent},
+     geometry::Location,
++    logger,
+ };
+ 
+ /// The agents of a simulation. A step computes the next generation of them from the current one.
+@@ -94,6 +97,43 @@ impl AgentGenerations {
+             .try_for_each(|(current, next)| compute_next(current, next))
+     }
+ 
++    /// [`Self::compute_next`] on the threads of `pool`, with the same outcome: every agent is
++    /// computed from the current generation only, which nobody changes meanwhile, and writes only
++    /// its own place in `next`. So the order of the computation does not matter for the agents.
++    /// What would show it is put back in order afterwards, on the calling thread: messages logged
++    /// for an agent are handed on in the order of the agents, and the error returned is that of
++    /// the first agent that failed, after its messages and those of the agents before it.
++    ///
++    /// Other than [`Self::compute_next`], this goes on computing after an agent failed; `next` is
++    /// abandoned then anyway.
++    pub fn par_compute_next(
++        &self,
++        pool: &rayon::ThreadPool,
++        next: &mut [GenericAgent],
++        compute_next: impl Fn(&GenericAgent, &mut GenericAgent) -> Result<()> + Sync,
++    ) -> Result<()> {
++        /// Fewer agents than this are not worth a task of their own.
++        const MIN_AGENTS_PER_TASK: usize = 8;
++        debug_assert_eq!(self.current.len(), next.len());
++        // In the order of the agents, as `collect` keeps it. Empty in almost every step.
++        let noteworthy: Vec<_> = pool.install(|| {
++            self.current
++                .par_iter()
++                .zip(next)
++                .with_min_len(MIN_AGENTS_PER_TASK)
++                .filter_map(|(current, next)| {
++                    let (result, messages) = logger::capture(|| compute_next(current, next));
++                    (result.is_err() || !messages.is_empty()).then_some((result, messages))
++                })
++                .collect()
++        });
++        for (result, messages) in noteworthy {
++            logger::replay(messages)?;
++            result?;
++        }
++        Ok(())
++    }
++
+     /// Makes `next` the current generation and the current one the previous.
+     pub fn finish_step(&mut self, next: Vec<GenericAgent>) {
+         self.previous = std::mem::replace(&mut self.current, next);
+diff --git a/libsimulator/src/logger.rs b/libsimulator/src/logger.rs
+index 53e591d..209c799 100644
+--- a/libsimulator/src/logger.rs
++++ b/libsimulator/src/logger.rs
+@@ -9,6 +9,7 @@
+ //! on, so that a simulation step fails with the error of the callback.
+ 
+ use std::{
++    cell::RefCell,
+     fmt,
+     sync::{Arc, PoisonError, RwLock},
+ };
+@@ -53,11 +54,56 @@ pub fn clear_all_callbacks() {
+     }
+ }
+ 
++/// A message that was kept back, see [`capture`].
++pub type Captured = (Level, String);
++
++thread_local! {
++    /// The messages this thread keeps back; `None` unless it runs [`capture`].
++    static CAPTURED: RefCell<Option<Vec<Captured>>> = const { RefCell::new(None) };
++}
++
++/// Runs `f` and returns, with its result, the messages it logged on this thread instead of handing
++/// them to the callbacks. Agents that are stepped in parallel log like this: [`replay`] then hands
++/// the messages on in the order of the agents, whatever order they were computed in.
++pub fn capture<R>(f: impl FnOnce() -> R) -> (R, Vec<Captured>) {
++    /// Also on a panic: the thread belongs to a pool and goes on to other work.
++    struct Restore(Option<Vec<Captured>>);
++    impl Drop for Restore {
++        fn drop(&mut self) {
++            CAPTURED.set(self.0.take());
++        }
++    }
++    let restore = Restore(CAPTURED.replace(Some(Vec::new())));
++    let result = f();
++    let messages = CAPTURED.take().unwrap_or_default();
++    drop(restore);
++    (result, messages)
++}
++
++/// Hands messages from [`capture`] to the callbacks, and fails with the first of them that does.
++pub fn replay(messages: Vec<Captured>) -> Result<()> {
++    messages
++        .into_iter()
++        .try_for_each(|(level, message)| log(level, format_args!("{message}")))
++}
++
+ /// Hands a message to the callback of `level`, and fails if that does. Use the macros instead.
+ pub fn log(level: Level, message: fmt::Arguments<'_>) -> Result<()> {
+     // The lock is released before the call: the callback may log or change the callbacks.
+     let callback = CALLBACKS.read().unwrap_or_else(PoisonError::into_inner)[level as usize].clone();
+-    callback.map_or(Ok(()), |callback| callback(&message.to_string()))
++    let Some(callback) = callback else {
++        return Ok(());
++    };
++    let message = message.to_string();
++    let mut captured = CAPTURED.take();
++    match &mut captured {
++        Some(messages) => {
++            messages.push((level, message));
++            CAPTURED.set(captured);
++            Ok(())
++        }
++        None => callback(&message),
++    }
+ }
+ 
+ /// Logs a message for developers. Takes the arguments of `format!` and returns the `Result` of the
+diff --git a/libsimulator/src/operational_decision_system.rs b/libsimulator/src/operational_decision_system.rs
+index e9a3912..43278cd 100644
+--- a/libsimulator/src/operational_decision_system.rs
++++ b/libsimulator/src/operational_decision_system.rs
+@@ -63,12 +63,19 @@ impl OperationalDecisionSystem {
+         next: &mut [GenericAgent],
+     ) -> Result<()> {
+         let model = self.model("compute_next_state")?;
++        let model: &dyn OperationalModel = &**model;
+         let world = EnvironmentQuery::new(geometry, neighborhood_search, agents.current());
+-        agents.compute_next(next, |current, next| {
++        let step_agent = |current: &GenericAgent, next: &mut GenericAgent| {
+             let step = AgentStep::new(world, current, dt);
+             let movement = model.compute_next_state(&current.state, &mut next.state, &step)?;
+             next.location.move_on_surface(geometry, movement)
+-        })
++        };
++        match threads::pool() {
++            Some(pool) if model.steps_in_parallel() => {
++                agents.par_compute_next(pool, next, step_agent)
++            }
++            _ => agents.compute_next(next, step_agent),
++        }
+     }
+ 
+     /// Fails if the model does not accept the new `agent` among `agents`.
+@@ -97,6 +104,34 @@ impl OperationalDecisionSystem {
+     }
+ }
+ 
++/// The threads that step agents.
++///
++/// PROTOTYPE: one pool for the process, sized by the environment variable `JUPEDSIM_THREADS` when
++/// the first step runs, so that the unchanged tests can be run with it. Without the variable, or
++/// with 0 or 1, agents are stepped on the calling thread as before. The real thing would be a
++/// setting of the simulation.
++mod threads {
++    use std::sync::OnceLock;
++
++    use rayon::{ThreadPool, ThreadPoolBuilder};
++
++    pub fn pool() -> Option<&'static ThreadPool> {
++        static POOL: OnceLock<Option<ThreadPool>> = OnceLock::new();
++        POOL.get_or_init(|| {
++            let threads: usize = std::env::var("JUPEDSIM_THREADS").ok()?.parse().ok()?;
++            if threads < 2 {
++                return None;
++            }
++            let name = |index| format!("jupedsim-step-{index}");
++            let pool = ThreadPoolBuilder::new()
++                .num_threads(threads)
++                .thread_name(name);
++            pool.build().ok()
++        })
++        .as_ref()
++    }
++}
++
+ /// Why a callback of the model cannot be called from within another one.
+ fn in_use(operation: &str) -> Error {
+     Error::Internal(format!(
+diff --git a/libsimulator/src/operational_models/operational_model.rs b/libsimulator/src/operational_models/operational_model.rs
+index 87e5873..44a529c 100644
+--- a/libsimulator/src/operational_models/operational_model.rs
++++ b/libsimulator/src/operational_models/operational_model.rs
+@@ -132,6 +132,14 @@ pub trait OperationalModel: Send + Sync {
+ 
+     fn check_model_constraint(&self, agent: &GenericAgent, view: &AgentView<'_>) -> Result<()>;
+ 
++    /// Whether [`Self::compute_next_state`] may run for several agents at once, on several
++    /// threads. The compiler already rules out data races (`&self`, and the trait is `Sync`), so
++    /// this is true unless a model says otherwise: one whose steps are bound to a thread, or
++    /// whose steps cannot overlap for another reason, e.g. a model written in Python.
++    fn steps_in_parallel(&self) -> bool {
++        true
++    }
++
+     /// Called once for every agent added to a simulation, after it passed validation. Models
+     /// drawing random numbers give the agent its own stream here, the next one of a sequence
+     /// seeded with the model's seed.
+diff --git a/libsimulator/tests/simulation_vectors.rs b/libsimulator/tests/simulation_vectors.rs
+index 12d0e92..21dff8e 100644
+--- a/libsimulator/tests/simulation_vectors.rs
++++ b/libsimulator/tests/simulation_vectors.rs
+@@ -81,6 +81,11 @@ impl OperationalModel for FailingModel {
+         self.model.compute_next_state(current, next, step)
+     }
+ 
++    /// The calls are counted per thread, and in the order of the agents.
++    fn steps_in_parallel(&self) -> bool {
++        false
++    }
++
+     fn check_model_constraint(&self, agent: &GenericAgent, view: &AgentView<'_>) -> Result<()> {
+         count(&CHECK, "check")?;
+         self.model.check_model_constraint(agent, view)
+diff --git a/libsimulator/tests/unit/hooked_model.rs b/libsimulator/tests/unit/hooked_model.rs
+index 0f6eb41..21f0046 100644
+--- a/libsimulator/tests/unit/hooked_model.rs
++++ b/libsimulator/tests/unit/hooked_model.rs
+@@ -92,6 +92,11 @@ impl OperationalModel for HookedModel {
+         self.0.compute_next_state(current, next, step)
+     }
+ 
++    /// The hooks belong to the thread of the test.
++    fn steps_in_parallel(&self) -> bool {
++        false
++    }
++
+     fn check_model_constraint(&self, agent: &GenericAgent, view: &AgentView<'_>) -> Result<()> {
+         run(Hook::Check)?;
+         self.0.check_model_constraint(agent, view)
+diff --git a/libsimulator/tests/unit/test_agent_generations.rs b/libsimulator/tests/unit/test_agent_generations.rs
+index 337775a..e6b9bfe 100644
+--- a/libsimulator/tests/unit/test_agent_generations.rs
++++ b/libsimulator/tests/unit/test_agent_generations.rs
+@@ -70,3 +70,71 @@ fn a_step_keeps_the_generation_before() {
+     assert_eq!(previous.location(added), None);
+     assert!(agents.find(AgentId::unique()).is_none());
+ }
++
++/// Stepping on several threads gives what stepping on one gives: the agents, the messages in the
++/// order of the agents, and the error of the first agent that fails.
++#[test]
++fn stepping_in_parallel_is_stepping_in_order() {
++    use std::sync::{Arc, Mutex};
++
++    use simulator::{
++        Error,
++        logger::{self, Level},
++    };
++
++    use crate::test_logger;
++
++    let _lock = test_logger::exclusive();
++    let logged = Arc::new(Mutex::new(Vec::new()));
++    let sink = Arc::clone(&logged);
++    let test = std::thread::current().id();
++    logger::set_callback(Level::Warning, move |message| {
++        // Handed on by the thread that steps, not by the one that computed.
++        if std::thread::current().id() == test {
++            sink.lock().unwrap().push(message.to_owned());
++        }
++        Ok(())
++    });
++
++    let pool = rayon::ThreadPoolBuilder::new()
++        .num_threads(4)
++        .build()
++        .unwrap();
++    let room = room();
++    let mut agents = AgentGenerations::new();
++    for number in 0..1000 {
++        add_agent(&mut agents, &room.geometry, f64::from(number) * 0.01);
++    }
++    // Every 7th agent warns, the agents from the 500th on fail. Ids do not number the agents: other
++    // tests draw from the same counter meanwhile.
++    let step = |current: &GenericAgent, next: &mut GenericAgent| {
++        let number = (current.location.xy().x * 100.0).round() as u64;
++        if number % 7 == 0 {
++            simulator::log_warning!("agent {number}")?;
++        }
++        if number >= 500 {
++            return Err(Error::Simulation(format!("agent {number} failed")));
++        }
++        next.target_reached = true;
++        Ok(())
++    };
++
++    let mut in_order = agents.current().to_vec();
++    let expected = agents.compute_next(&mut in_order, step).unwrap_err();
++    let expected_log = std::mem::take(&mut *logged.lock().unwrap());
++    assert_eq!(expected_log.len(), 72);
++
++    let mut in_parallel = agents.current().to_vec();
++    let error = agents
++        .par_compute_next(&pool, &mut in_parallel, step)
++        .unwrap_err();
++    logger::clear_callback(Level::Warning);
++
++    assert_eq!(error.to_string(), expected.to_string());
++    assert_eq!(error.to_string(), "agent 500 failed");
++    assert_eq!(*logged.lock().unwrap(), expected_log);
++    let moved = |agents: &[GenericAgent]| agents.iter().filter(|a| a.target_reached).count();
++    // All agents before the failing one are computed in both; in order, none after it.
++    assert_eq!(moved(&in_order), 500);
++    assert_eq!(moved(&in_parallel), 500);
++}
+diff --git a/python_bindings_jupedsim/python_model.rs b/python_bindings_jupedsim/python_model.rs
+index 98b465d..73d8c41 100644
+--- a/python_bindings_jupedsim/python_model.rs
++++ b/python_bindings_jupedsim/python_model.rs
+@@ -96,6 +96,11 @@ impl OperationalModel for PythonModel {
+         .map_err(from_exception)
+     }
+ 
++    /// Python code of the user: one call after the other, in the order of the agents.
++    fn steps_in_parallel(&self) -> bool {
++        false
++    }
++
+     fn seed_agent_state(&mut self, state: &mut OperationalModelState) -> simulator::Result<()> {
+         let state = state.custom_mut()?;
+         let seeded = Python::attach(|py| {
+diff --git a/python_bindings_jupedsim/simulation.rs b/python_bindings_jupedsim/simulation.rs
+index 3401439..9023b94 100644
+--- a/python_bindings_jupedsim/simulation.rs
++++ b/python_bindings_jupedsim/simulation.rs
+@@ -333,8 +333,10 @@ impl PySimulation {
+         call(|| self.simulation.check_not_running(&operation.0))
+     }
+ 
+-    fn iterate(&self) -> PyResult<()> {
+-        call(|| self.simulation.iterate())
++    /// Without the interpreter lock: other Python threads run meanwhile, e.g. other simulations.
++    /// What calls back into Python (a model, a log callback) takes the lock for that call.
++    fn iterate(&self, py: Python<'_>) -> PyResult<()> {
++        py.detach(|| call(|| self.simulation.iterate()))
+     }
+ 
+     fn close(&self) -> PyResult<()> {

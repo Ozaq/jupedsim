@@ -1,0 +1,661 @@
+diff --git a/python_modules/jupedsim/jupedsim/__init__.py b/python_modules/jupedsim/jupedsim/__init__.py
+index d4caa99..5c2462d 100644
+--- a/python_modules/jupedsim/jupedsim/__init__.py
++++ b/python_modules/jupedsim/jupedsim/__init__.py
+@@ -73,6 +73,7 @@ from jupedsim.route import (
+ from jupedsim.serialization import TrajectoryWriter
+ from jupedsim.simulation import Simulation
+ from jupedsim.target import Exit, RouteTarget, Waypoint
++from jupedsim.trajectory import Trajectory, TrajectoryRecorder, load_trajectory
+ 
+ __version__ = get_build_info().library_version
+ """
+@@ -136,6 +137,8 @@ __all__ = [
+     "SurfaceMeshShortestPathRoutingEngine",
+     "TargetReachedRecord",
+     "Timer",
++    "Trajectory",
++    "TrajectoryRecorder",
+     "TrajectoryWriter",
+     "TravelTimeGrid",
+     "WallView",
+@@ -158,6 +161,7 @@ __all__ = [
+     "end_trace_event",
+     "get_build_info",
+     "is_tracing_enabled",
++    "load_trajectory",
+     "make_portal_boundary_index",
+     "set_debug_callback",
+     "set_error_callback",
+diff --git a/python_modules/jupedsim/jupedsim/hdf5_serialization.py b/python_modules/jupedsim/jupedsim/hdf5_serialization.py
+index 3ec9d9a..b80d8c1 100644
+--- a/python_modules/jupedsim/jupedsim/hdf5_serialization.py
++++ b/python_modules/jupedsim/jupedsim/hdf5_serialization.py
+@@ -110,6 +110,13 @@ import numpy.typing as npt
+ from jupedsim.pyjupedsim import Geometry, get_build_info
+ from jupedsim.serialization import TrajectoryWriter
+ from jupedsim.simulation import Simulation
++from jupedsim.trajectory import (
++    REACHED_DTYPE,
++    REMOVAL_DTYPE,
++    Trajectory,
++    reached_rows,
++    removal_rows,
++)
+ 
+ SCHEMA_VERSION: Final = 2
+ 
+@@ -274,6 +281,37 @@ class Hdf5TrajectoryWriter(TrajectoryWriter):
+         if self._write_travel_times:
+             self._create_travel_time_datasets()
+ 
++        # PROTOTYPE: events of the whole run, see jupedsim.trajectory for the
++        # fields. An optional group like /travel_times, so the schema version
++        # stays and older readers ignore it.
++        self._reached_ds: h5py.Dataset = self._file.create_dataset(
++            "events/reached_targets",
++            shape=(0,),
++            maxshape=(None,),
++            dtype=REACHED_DTYPE,
++            chunks=(1024,),
++            shuffle=True,
++            **hdf5plugin.Zstd(clevel=3),  # pyright: ignore[reportUnknownArgumentType]
++        )
++        self._removals_ds: h5py.Dataset = self._file.create_dataset(
++            "events/removals",
++            shape=(0,),
++            maxshape=(None,),
++            dtype=REMOVAL_DTYPE,
++            chunks=(1024,),
++            shuffle=True,
++            **hdf5plugin.Zstd(clevel=3),  # pyright: ignore[reportUnknownArgumentType]
++        )
++
++    @override
++    def write_events(self, simulation, reached_targets, removed_agents) -> None:
++        if reached_targets:
++            rows = reached_rows(reached_targets)
++            self._append(self._reached_ds, rows, len(rows))
++        if removed_agents:
++            rows = removal_rows(removed_agents)
++            self._append(self._removals_ds, rows, len(rows))
++
+     @override
+     def write_iteration_state(self, simulation: Simulation) -> None:
+         """Write trajectory data of one simulation iteration.
+@@ -741,6 +779,28 @@ class Hdf5TrajectoryLoader:
+     ) -> None:
+         self.close()
+ 
++    def load_trajectory(self) -> Trajectory:
++        """Everything in the file as one :class:`~jupedsim.Trajectory`:
++        frames of all regions, the events, and the region polygons. PROTOTYPE."""
++        import shapely
++
++        regions = {
++            int(row["id"]): shapely.from_wkt(row["wkt"].decode("utf-8"))
++            for row in self._regions[:]
++        }
++
++        def events(name: str):
++            dataset = self._file.get(f"events/{name}")
++            return None if dataset is None else dataset[:]
++
++        return Trajectory(
++            frames=self._trajectory[:],
++            frame_rate=self._fps,
++            regions=regions,
++            reached_targets=events("reached_targets"),
++            removals=events("removals"),
++        )
++
+     def load_region_ids(self) -> list[int]:
+         """Returns the ids of all regions stored in the file."""
+         return np.asarray(self._regions.fields("id")[:]).tolist()
+diff --git a/python_modules/jupedsim/jupedsim/serialization.py b/python_modules/jupedsim/jupedsim/serialization.py
+index 985d5c2..708ecdd 100644
+--- a/python_modules/jupedsim/jupedsim/serialization.py
++++ b/python_modules/jupedsim/jupedsim/serialization.py
+@@ -12,6 +12,7 @@ import types
+ import typing
+ 
+ if typing.TYPE_CHECKING:
++    from jupedsim.records import RemovalRecord, TargetReachedRecord
+     from jupedsim.simulation import Simulation
+ 
+ 
+@@ -79,6 +80,21 @@ class TrajectoryWriter(metaclass=abc.ABCMeta):
+         """
+         raise NotImplementedError
+ 
++    def write_events(
++        self,
++        simulation: Simulation,
++        reached_targets: typing.Sequence[TargetReachedRecord],
++        removed_agents: typing.Sequence[RemovalRecord],
++    ) -> None:
++        """Take the events that happened since the last call. PROTOTYPE.
++
++        Called before :meth:`write_iteration_state` of every iteration, and
++        once more before :meth:`close`, each time with the records that no
++        earlier call got, so every event of the run arrives exactly once.
++        Does nothing by default; a writer that does not override it costs
++        nothing.
++        """
++
+     @abc.abstractmethod
+     def every_nth_frame(self) -> int:
+         """Returns the interval of this writer in frames between writes.
+diff --git a/python_modules/jupedsim/jupedsim/simulation.py b/python_modules/jupedsim/jupedsim/simulation.py
+index 5612a08..eb7f418 100644
+--- a/python_modules/jupedsim/jupedsim/simulation.py
++++ b/python_modules/jupedsim/jupedsim/simulation.py
+@@ -170,6 +170,14 @@ class Simulation:
+         # Target id -> iteration from which on its travel times may differ from
+         # the last ones handed out by _take_travel_time_changes.
+         self._travel_time_changes: dict[int, int] = {}
++        # How many of the records of the current iterate() call the writer got.
++        self._events_written = (0, 0)
++        self._writer_begun = False
++        self._writer_takes_events = (
++            trajectory_writer is not None
++            and type(trajectory_writer).write_events
++            is not TrajectoryWriter.write_events
++        )
+ 
+     def fork(self) -> Self:
+         """Copy the running simulation.
+@@ -240,6 +248,9 @@ class Simulation:
+ 
+         fork._obj = self._obj.fork(copied)
+         fork._writer = None
++        fork._events_written = (0, 0)
++        fork._writer_begun = False
++        fork._writer_takes_events = False
+         fork.__uses_custom_model = self.__uses_custom_model
+         fork._default_state = self._default_state
+         fork._timer_log_level = self._timer_log_level
+@@ -691,14 +702,34 @@ class Simulation:
+         self._obj.check_can_enter("iterate")
+         if self._writer and self.iteration_count() == 0:
+             self._writer.begin_writing(self)
++            self._writer_begun = True
+             self._writer.write_iteration_state(self)
+ 
++        # Agents added since the last call may have reached a target already.
++        self._write_events()
+         self._obj.forget_records()
++        self._events_written = (0, 0)
+         for _ in range(0, count):
+             self._obj.iterate()
+             if self._writer:
++                self._write_events()
+                 self._writer.write_iteration_state(self)
+ 
++    def _write_events(self) -> None:
++        """Hand the records the writer has not seen yet to it."""
++        if not self._writer_takes_events or not self._writer_begun:
++            return
++        # PROTOTYPE: converts all records of this iterate() call each time; the
++        # binding should take an offset, as the C++ one did.
++        reached = self.reached_targets()
++        removed = self.removed_agents()
++        seen_reached, seen_removed = self._events_written
++        self._events_written = (len(reached), len(removed))
++        if len(reached) > seen_reached or len(removed) > seen_removed:
++            self._writer.write_events(
++                self, reached[seen_reached:], removed[seen_removed:]
++            )
++
+     def close(self) -> None:
+         """Close the simulation and free its memory.
+ 
+@@ -714,6 +745,7 @@ class Simulation:
+         self._obj.check_not_running("close")
+         try:
+             if self._writer:
++                self._write_events()
+                 self._writer.close()
+         finally:
+             self._obj.close()
+diff --git a/python_modules/jupedsim/jupedsim/trajectory.py b/python_modules/jupedsim/jupedsim/trajectory.py
+new file mode 100644
+index 0000000..02f5afb
+--- /dev/null
++++ b/python_modules/jupedsim/jupedsim/trajectory.py
+@@ -0,0 +1,274 @@
++# SPDX-License-Identifier: LGPL-3.0-or-later
++"""Results of a run as arrays: recorded frames and events.
++
++PROTOTYPE (API exploration for 2.0, not reviewed for merging).
++
++A :class:`Trajectory` comes from a file (:func:`load_trajectory`) or from
++memory (:class:`TrajectoryRecorder`), and looks the same in both cases.
++"""
++
++from __future__ import annotations
++
++import pathlib
++import typing
++
++import numpy as np
++import numpy.typing as npt
++import shapely
++
++from jupedsim.records import RemovalRecord, TargetReachedRecord
++from jupedsim.serialization import TrajectoryWriter
++
++if typing.TYPE_CHECKING:
++    import pandas
++    import pedpy
++
++    from jupedsim.simulation import Simulation
++
++FRAME_DTYPE: typing.Final = np.dtype(
++    [
++        ("frame", "<i8"),
++        ("id", "<i8"),
++        ("x", "<f8"),
++        ("y", "<f8"),
++        ("z", "<f8"),
++        ("region_id", "<i8"),
++    ]
++)
++"""One row per agent and recorded frame."""
++
++REACHED_DTYPE: typing.Final = np.dtype(
++    [
++        ("time", "<f8"),
++        ("agent_id", "<i8"),
++        ("target_id", "<i8"),
++        ("x", "<f8"),
++        ("y", "<f8"),
++        ("z", "<f8"),
++        ("region_id", "<i8"),
++    ]
++)
++"""An agent reached a target. ``target_id`` is -1 for the location an agent was
++steered to; ``x, y, z, region_id`` say where the agent stood."""
++
++REMOVAL_DTYPE: typing.Final = np.dtype(
++    [("time", "<f8"), ("agent_id", "<i8"), ("exit_id", "<i8")]
++)
++"""An agent left. ``exit_id`` is -1 after ``mark_agent_for_removal``."""
++
++NO_TARGET: typing.Final = -1
++
++
++def reached_rows(
++    records: typing.Sequence[TargetReachedRecord],
++) -> npt.NDArray[typing.Any]:
++    """Records as rows of :data:`REACHED_DTYPE`."""
++    rows = np.zeros(len(records), dtype=REACHED_DTYPE)
++    for i, record in enumerate(records):
++        target_id = getattr(record.target, "id", NO_TARGET)
++        location = record.location
++        rows[i] = (
++            record.time,
++            record.agent_id,
++            target_id,
++            location.x,
++            location.y,
++            location.z,
++            location.region_id,
++        )
++    return rows
++
++
++def removal_rows(
++    records: typing.Sequence[RemovalRecord],
++) -> npt.NDArray[typing.Any]:
++    """Records as rows of :data:`REMOVAL_DTYPE`."""
++    rows = np.zeros(len(records), dtype=REMOVAL_DTYPE)
++    for i, record in enumerate(records):
++        exit_id = NO_TARGET if record.exit is None else record.exit.id
++        rows[i] = (record.time, record.agent_id, exit_id)
++    return rows
++
++
++class Trajectory:
++    """What a run recorded: frames, events and the walkable area.
++
++    Attributes are numpy structured arrays, so ``pandas.DataFrame(array)``
++    works on each of them. All ids are signed 64-bit integers and all
++    coordinates 64-bit floats, whatever the file stores.
++    """
++
++    def __init__(
++        self,
++        *,
++        frames: npt.NDArray[typing.Any],
++        frame_rate: float,
++        regions: dict[int, shapely.Polygon],
++        reached_targets: npt.NDArray[typing.Any] | None = None,
++        removals: npt.NDArray[typing.Any] | None = None,
++    ) -> None:
++        self.frames = np.asarray(frames).astype(FRAME_DTYPE, copy=False)
++        """Rows ``frame, id, x, y, z, region_id``, ordered by frame."""
++        self.frame_rate = float(frame_rate)
++        """Recorded frames per second of simulated time."""
++        self.regions = dict(regions)
++        """Polygon of every region by region id, projected onto (x, y)."""
++        empty_reached = np.zeros(0, dtype=REACHED_DTYPE)
++        empty_removals = np.zeros(0, dtype=REMOVAL_DTYPE)
++        self.reached_targets = (
++            empty_reached if reached_targets is None else reached_targets
++        ).astype(REACHED_DTYPE, copy=False)
++        """Rows ``time, agent_id, target_id, x, y, z, region_id`` of the
++        whole run, see :data:`REACHED_DTYPE`."""
++        self.removals = (
++            empty_removals if removals is None else removals
++        ).astype(REMOVAL_DTYPE, copy=False)
++        """Rows ``time, agent_id, exit_id`` of the whole run."""
++
++    def __repr__(self) -> str:
++        frames = len(np.unique(self.frames["frame"]))
++        agents = len(np.unique(self.frames["id"]))
++        return (
++            f"Trajectory({frames} frames at {self.frame_rate:g} fps, "
++            f"{agents} agents, {len(self.regions)} regions, "
++            f"{len(self.reached_targets)} targets reached, "
++            f"{len(self.removals)} removals)"
++        )
++
++    def to_dataframe(self) -> pandas.DataFrame:
++        """Frames as a DataFrame with the columns ``id, frame, time, x, y, z,
++        region_id``; ``time`` is the simulated time in seconds."""
++        import pandas as pd
++
++        df = pd.DataFrame(self.frames)
++        df.insert(2, "time", df["frame"] / self.frame_rate)
++        return df[["id", "frame", "time", "x", "y", "z", "region_id"]]
++
++    def walkable_area(self, region: int | None = None) -> shapely.Polygon:
++        """Polygon of one region; of the only one if ``region`` is not given."""
++        return self.regions[self._region_id(region)]
++
++    def to_pedpy(
++        self, region: int | None = None
++    ) -> tuple[pedpy.TrajectoryData, pedpy.WalkableArea]:
++        """Trajectories and walkable area of one region for PedPy.
++
++        PedPy works in the plane, so floors above each other are analysed one
++        at a time.
++
++        Args:
++            region: Region id; may be omitted if there is only one region.
++        """
++        import pedpy
++
++        region_id = self._region_id(region)
++        df = self.to_dataframe()
++        df = df[df["region_id"] == region_id]
++        return (
++            pedpy.TrajectoryData(
++                data=df[["id", "frame", "x", "y"]].reset_index(drop=True),
++                frame_rate=self.frame_rate,
++            ),
++            pedpy.WalkableArea(self.regions[region_id]),
++        )
++
++    def _region_id(self, region: int | None) -> int:
++        if region is None:
++            if len(self.regions) != 1:
++                raise ValueError(
++                    f"there are {len(self.regions)} regions "
++                    f"{sorted(self.regions)}, pass region="
++                )
++            return next(iter(self.regions))
++        region_id = int(getattr(region, "id", region))
++        if region_id not in self.regions:
++            raise KeyError(f"no region with id {region_id}")
++        return region_id
++
++
++class TrajectoryRecorder(TrajectoryWriter):
++    """Keeps the trajectories and events of a run in memory.
++
++    .. code:: python
++
++        recorder = jps.TrajectoryRecorder(every_nth_frame=10)
++        sim = jps.Simulation(..., trajectory_writer=recorder)
++        ...
++        df = recorder.trajectory().to_dataframe()
++
++    Args:
++        every_nth_frame: Record every n-th iteration, 1 records all of them.
++    """
++
++    def __init__(self, *, every_nth_frame: int = 4) -> None:
++        if every_nth_frame < 1:
++            raise TrajectoryWriter.Error("'every_nth_frame' has to be > 0")
++        self._every_nth_frame = every_nth_frame
++        self._frames: list[npt.NDArray[typing.Any]] = []
++        self._reached: list[npt.NDArray[typing.Any]] = []
++        self._removals: list[npt.NDArray[typing.Any]] = []
++        self._regions: dict[int, shapely.Polygon] = {}
++        self._dt = 0.0
++
++    def begin_writing(self, simulation: Simulation) -> None:
++        self._dt = simulation.delta_time()
++        self._regions = {
++            region.id: shapely.from_wkt(region.polygon().as_wkt())
++            for region in simulation.geometry.regions()
++        }
++
++    def write_iteration_state(self, simulation: Simulation) -> None:
++        iteration = simulation.iteration_count()
++        if iteration % self._every_nth_frame != 0:
++            return
++        ids, xyz, region_ids = simulation.agent_locations()
++        rows = np.zeros(len(ids), dtype=FRAME_DTYPE)
++        rows["frame"] = iteration // self._every_nth_frame
++        rows["id"] = ids
++        rows["x"], rows["y"], rows["z"] = xyz.T
++        rows["region_id"] = region_ids
++        self._frames.append(rows)
++
++    def write_events(
++        self,
++        simulation: Simulation,
++        reached_targets: typing.Sequence[TargetReachedRecord],
++        removed_agents: typing.Sequence[RemovalRecord],
++    ) -> None:
++        if reached_targets:
++            self._reached.append(reached_rows(reached_targets))
++        if removed_agents:
++            self._removals.append(removal_rows(removed_agents))
++
++    def every_nth_frame(self) -> int:
++        return self._every_nth_frame
++
++    def trajectory(self) -> Trajectory:
++        """What was recorded so far. Can be called during the run."""
++        if not self._dt:
++            raise TrajectoryWriter.Error(
++                "nothing recorded yet: the simulation has not iterated"
++            )
++
++        def joined(parts, dtype):
++            return np.concatenate(parts) if parts else np.zeros(0, dtype=dtype)
++
++        return Trajectory(
++            frames=joined(self._frames, FRAME_DTYPE),
++            frame_rate=1 / (self._dt * self._every_nth_frame),
++            regions=self._regions,
++            reached_targets=joined(self._reached, REACHED_DTYPE),
++            removals=joined(self._removals, REMOVAL_DTYPE),
++        )
++
++
++def load_trajectory(path: str | pathlib.Path) -> Trajectory:
++    """Read a file written by :class:`~jupedsim.Hdf5TrajectoryWriter`.
++
++    Reads the whole file into memory; use
++    :class:`~jupedsim.Hdf5TrajectoryLoader` for files too large for that.
++    """
++    from jupedsim.hdf5_serialization import Hdf5TrajectoryLoader
++
++    with Hdf5TrajectoryLoader(pathlib.Path(path)) as loader:
++        return loader.load_trajectory()
+diff --git a/python_modules/jupedsim/tests/test_trajectory.py b/python_modules/jupedsim/tests/test_trajectory.py
+new file mode 100644
+index 0000000..6b7319b
+--- /dev/null
++++ b/python_modules/jupedsim/tests/test_trajectory.py
+@@ -0,0 +1,155 @@
++# SPDX-License-Identifier: LGPL-3.0-or-later
++"""PROTOTYPE: results as arrays, from memory and from a file."""
++
++import jupedsim as jps
++import numpy as np
++import pytest
++import shapely
++
++
++def _simulation(writer, geometry=None):
++    if geometry is None:
++        builder = jps.GeometryBuilder()
++        builder.add_region(polygon=shapely.box(0, 0, 10, 10), height=0.0)
++        geometry = builder.build()
++    room = geometry.regions()[0]
++    sim = jps.Simulation(
++        model=jps.CollisionFreeSpeedModel(),
++        geometry=geometry,
++        trajectory_writer=writer,
++    )
++    waypoint = sim.add_target(jps.Waypoint([(shapely.box(4, 0, 5, 10), room)]))
++    exit_ = sim.add_target(jps.Exit([(shapely.box(9, 4, 10, 6), room)]))
++    route = sim.add_route(
++        [
++            jps.FixedTransition(jps.AGENT_LOCATION, waypoint),
++            jps.FixedTransition(waypoint, exit_),
++        ]
++    )
++    for y in (2, 5, 8):
++        sim.add_agent(room.at(1, y), route=route)
++    return sim, room, route, waypoint, exit_
++
++
++def _run(sim, count=1):
++    with sim:
++        while sim.agent_count() > 0 and sim.elapsed_time() < 60:
++            sim.iterate(count)
++
++
++def test_recorder_has_every_event_of_the_run_once():
++    recorder = jps.TrajectoryRecorder(every_nth_frame=10)
++    sim, _, _, waypoint, exit_ = _simulation(recorder)
++    polled = []
++    with sim:
++        while sim.agent_count() > 0 and sim.elapsed_time() < 60:
++            sim.iterate()
++            polled += [(r.agent_id, r.time) for r in sim.removed_agents()]
++    trajectory = recorder.trajectory()
++    assert [
++        (int(r["agent_id"]), float(r["time"])) for r in trajectory.removals
++    ] == polled
++    assert set(trajectory.removals["exit_id"]) == {exit_.id}
++    reached = trajectory.reached_targets
++    assert sorted(reached["target_id"]) == [waypoint.id] * 3 + [exit_.id] * 3
++
++
++@pytest.mark.parametrize("count", [1, 7, 500])
++def test_events_do_not_depend_on_how_iterate_is_called(count):
++    recorder = jps.TrajectoryRecorder()
++    _run(_simulation(recorder)[0], count)
++    reference = jps.TrajectoryRecorder()
++    _run(_simulation(reference)[0])
++    times = recorder.trajectory().removals["time"]
++    assert np.array_equal(times, reference.trajectory().removals["time"])
++    assert len(recorder.trajectory().reached_targets) == 6
++
++
++def test_agent_added_inside_a_target_is_recorded():
++    recorder = jps.TrajectoryRecorder()
++    sim, room, route, waypoint, _ = _simulation(recorder)
++    early = sim.add_agent(room.at(4.5, 9), route=route)
++    sim.iterate()
++    late = sim.add_agent(room.at(4.5, 1), route=route)
++    dt = sim.delta_time()  # not readable after close()
++    sim.close()
++    reached = recorder.trajectory().reached_targets
++    assert [int(r["agent_id"]) for r in reached] == [early.id, late.id]
++    assert set(reached["target_id"]) == {waypoint.id}
++    assert list(reached["time"]) == [0.0, dt]
++
++
++def test_file_and_memory_agree(tmp_path):
++    recorder = jps.TrajectoryRecorder(every_nth_frame=10)
++    _run(_simulation(recorder)[0])
++    path = tmp_path / "run.h5"
++    _run(_simulation(jps.Hdf5TrajectoryWriter(output_file=path, every_nth_frame=10))[0])
++    memory, file = recorder.trajectory(), jps.load_trajectory(path)
++    assert file.frame_rate == memory.frame_rate == 10.0
++    assert np.array_equal(file.frames["frame"], memory.frames["frame"])
++    # The file stores 32-bit coordinates.
++    assert np.allclose(file.frames["x"], memory.frames["x"], atol=1e-5)
++    assert np.array_equal(file.removals["time"], memory.removals["time"])
++    assert np.array_equal(
++        file.reached_targets["time"], memory.reached_targets["time"]
++    )
++    assert file.walkable_area().equals(memory.walkable_area())
++
++
++def test_dataframe_has_time_and_signed_ids(tmp_path):
++    path = tmp_path / "run.h5"
++    _run(_simulation(jps.Hdf5TrajectoryWriter(output_file=path, every_nth_frame=10))[0])
++    df = jps.load_trajectory(path).to_dataframe()
++    assert list(df.columns) == ["id", "frame", "time", "x", "y", "z", "region_id"]
++    assert df["id"].dtype == df["frame"].dtype == np.int64
++    assert df["x"].dtype == np.float64
++    assert np.allclose(df["time"], df["frame"] / 10.0)
++    # Unsigned ids wrap around in arithmetic; these do not.
++    assert (df["frame"] - 1).min() == -1
++
++
++def test_pedpy_gets_one_region(u_stair_geometry):
++    pedpy = pytest.importorskip("pedpy")
++    recorder = jps.TrajectoryRecorder(every_nth_frame=10)
++    sim, *_ = _simulation(recorder, u_stair_geometry)
++    sim.iterate(50)
++    sim.close()
++    trajectory = recorder.trajectory()
++    with pytest.raises(ValueError, match="pass region="):
++        trajectory.to_pedpy()
++    ground = u_stair_geometry.regions()[0]
++    data, area = trajectory.to_pedpy(region=ground)
++    assert isinstance(data, pedpy.TrajectoryData)
++    assert data.frame_rate == 10.0
++    assert set(data.data["id"]) == set(trajectory.frames["id"])
++    assert area.polygon.equals(trajectory.walkable_area(ground.id))
++
++
++def test_writers_without_the_hook_are_not_asked():
++    class Plain(jps.TrajectoryWriter):
++        def begin_writing(self, simulation):
++            pass
++
++        def write_iteration_state(self, simulation):
++            pass
++
++        def every_nth_frame(self):
++            return 1
++
++    sim, *_ = _simulation(Plain())
++    assert sim._writer_takes_events is False
++    sim.iterate(3)
++    sim.close()
++
++
++def test_old_files_without_events_load(tmp_path):
++    import h5py
++    import hdf5plugin  # noqa: F401
++
++    path = tmp_path / "run.h5"
++    _run(_simulation(jps.Hdf5TrajectoryWriter(output_file=path))[0])
++    with h5py.File(path, "a") as file:
++        del file["events"]
++    trajectory = jps.load_trajectory(path)
++    assert len(trajectory.removals) == 0
++    assert len(trajectory.frames) > 0

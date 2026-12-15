@@ -1,0 +1,674 @@
+diff --git a/libsimulator/src/operational_models/anticipation_velocity_model/anticipation_velocity_model.rs b/libsimulator/src/operational_models/anticipation_velocity_model/anticipation_velocity_model.rs
+index 19a0ae7..703031b 100644
+--- a/libsimulator/src/operational_models/anticipation_velocity_model/anticipation_velocity_model.rs
++++ b/libsimulator/src/operational_models/anticipation_velocity_model/anticipation_velocity_model.rs
+@@ -8,7 +8,7 @@ use crate::{
+     kernel::{Vector, at_offset},
+     mathematics::{J_EPS, max, min},
+     operational_models::{
+-        OperationalModel, OperationalModelState, OperationalModelType,
++        Model, ModelState,
+         agent_rng::{AgentRng, AgentRngSeeder, seeded_stream},
+         operational_model::validate_no_contact,
+         validate_constraint,
+@@ -84,7 +84,7 @@ impl AnticipationVelocityModel {
+         direction: Vector,
+     ) -> Result<f64> {
+         const BUFFER: f64 = 0.02;
+-        let other = neighbor.state.anticipation_velocity()?;
++        let other = State::of(&neighbor.state)?;
+         let distp12 = neighbor.relative_position;
+         let in_front = direction.scalar_product(distp12) >= 0.0;
+         if !in_front {
+@@ -131,7 +131,7 @@ impl AnticipationVelocityModel {
+         const ALIGNMENT_BASE: f64 = 1.0;
+         const ALIGNMENT_WEIGHT: f64 = 0.5;
+ 
+-        let neighbor_state = neighbor.state.anticipation_velocity()?;
++        let neighbor_state = State::of(&neighbor.state)?;
+ 
+         let distp12 = neighbor.relative_position;
+         let (distance, ep12) = distp12.norm_and_normalized();
+@@ -192,20 +192,16 @@ impl AnticipationVelocityModel {
+     }
+ }
+ 
+-impl OperationalModel for AnticipationVelocityModel {
+-    fn model_type(&self) -> OperationalModelType {
+-        OperationalModelType::AnticipationVelocityModel
+-    }
++impl Model for AnticipationVelocityModel {
++    type State = State;
+ 
+-    fn compute_next_state(
++    fn next_state(
+         &self,
+-        current: &OperationalModelState,
+-        next: &mut OperationalModelState,
++        current_state: &State,
++        next_state: &mut State,
+         step: &AgentStep<'_>,
+     ) -> Result<Vector> {
+-        let current_state = current.anticipation_velocity()?;
+-        let next_state = next.anticipation_velocity_mut()?;
+-        let rng = seeded_stream(&mut next_state.rng, self.model_type())?;
++        let rng = seeded_stream(&mut next_state.rng, State::MODEL)?;
+         // Exclude occluded and self agents
+         let neighborhood =
+             step.other_agents_in_range_if(self.cut_off_radius, |n| step.no_geometry_between(n))?;
+@@ -254,8 +250,12 @@ impl OperationalModel for AnticipationVelocityModel {
+         Ok(velocity * step.dt)
+     }
+ 
+-    fn check_model_constraint(&self, agent: &GenericAgent, view: &AgentView<'_>) -> Result<()> {
+-        let state = agent.state.anticipation_velocity()?;
++    fn check_state(
++        &self,
++        state: &State,
++        agent: &GenericAgent,
++        view: &AgentView<'_>,
++    ) -> Result<()> {
+         for (value, min, max, name, exclude_min) in [
+             (state.radius, 0.0, 2.0, "radius", true),
+             (
+@@ -287,12 +287,12 @@ impl OperationalModel for AnticipationVelocityModel {
+             validate_constraint(value, min, max, name, exclude_min)?;
+         }
+         validate_no_contact(agent, view, state.radius, |other| {
+-            Ok(other.anticipation_velocity()?.radius)
++            Ok(State::of(other)?.radius)
+         })
+     }
+ 
+-    fn seed_agent_state(&mut self, state: &mut OperationalModelState) -> Result<()> {
+-        state.anticipation_velocity_mut()?.rng = Some(self.rng_seeder.next_stream());
++    fn seed_state(&mut self, state: &mut State) -> Result<()> {
++        state.rng = Some(self.rng_seeder.next_stream());
+         Ok(())
+     }
+ }
+diff --git a/libsimulator/src/operational_models/anticipation_velocity_model/anticipation_velocity_model_state.rs b/libsimulator/src/operational_models/anticipation_velocity_model/anticipation_velocity_model_state.rs
+index fd41266..1285ee8 100644
+--- a/libsimulator/src/operational_models/anticipation_velocity_model/anticipation_velocity_model_state.rs
++++ b/libsimulator/src/operational_models/anticipation_velocity_model/anticipation_velocity_model_state.rs
+@@ -1,60 +1,23 @@
+ // SPDX-License-Identifier: LGPL-3.0-or-later
+ 
+-use std::fmt::{self, Display, Formatter};
++use crate::{
++    kernel::Vector,
++    operational_models::{agent_rng::AgentRngSlot, model_state::model_state},
++};
+ 
+-use crate::{fmt::FmtDouble, kernel::Vector, operational_models::agent_rng::AgentRngSlot};
+-
+-#[derive(Clone, Copy, Debug, PartialEq)]
+-pub struct AnticipationVelocityModelState {
+-    pub orientation: Vector,
+-    pub strength_neighbor_repulsion: f64,
+-    pub range_neighbor_repulsion: f64,
+-    pub wall_buffer_distance: f64,
+-    pub anticipation_time: f64,
+-    pub reaction_time: f64,
+-    pub velocity: Vector,
+-    pub time_gap: f64,
+-    pub v0: f64,
+-    pub radius: f64,
+-    /// Set by the model, see `OperationalModel::seed_agent_state`.
+-    pub rng: AgentRngSlot,
+-}
+-
+-impl Default for AnticipationVelocityModelState {
+-    fn default() -> Self {
+-        Self {
+-            orientation: Vector::ZERO,
+-            strength_neighbor_repulsion: 8.0,
+-            range_neighbor_repulsion: 0.1,
+-            wall_buffer_distance: 0.1,
+-            anticipation_time: 1.0,
+-            reaction_time: 0.3,
+-            velocity: Vector::ZERO,
+-            time_gap: 1.06,
+-            v0: 1.2,
+-            radius: 0.2,
+-            rng: None,
+-        }
+-    }
+-}
+-
+-impl Display for AnticipationVelocityModelState {
+-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+-        write!(
+-            f,
+-            "AnticipationVelocityModel[orientation={}, strengthNeighborRepulsion={}, \
+-             rangeNeighborRepulsion={}, wallBufferDistance={}, timeGap={}, v0={}, radius={}, \
+-             reactionTime={}, anticipationTime={}, velocity={}]",
+-            self.orientation,
+-            FmtDouble(self.strength_neighbor_repulsion),
+-            FmtDouble(self.range_neighbor_repulsion),
+-            FmtDouble(self.wall_buffer_distance),
+-            FmtDouble(self.time_gap),
+-            FmtDouble(self.v0),
+-            FmtDouble(self.radius),
+-            FmtDouble(self.reaction_time),
+-            FmtDouble(self.anticipation_time),
+-            self.velocity
+-        )
++model_state! {
++    pub struct AnticipationVelocityModelState, printed as "AnticipationVelocityModel" {
++        orientation: Vector = Vector::ZERO, as "orientation";
++        strength_neighbor_repulsion: f64 = 8.0, as "strengthNeighborRepulsion";
++        range_neighbor_repulsion: f64 = 0.1, as "rangeNeighborRepulsion";
++        wall_buffer_distance: f64 = 0.1, as "wallBufferDistance";
++        time_gap: f64 = 1.06, as "timeGap";
++        v0: f64 = 1.2, as "v0";
++        radius: f64 = 0.2, as "radius";
++        reaction_time: f64 = 0.3, as "reactionTime";
++        anticipation_time: f64 = 1.0, as "anticipationTime";
++        velocity: Vector = Vector::ZERO, as "velocity";
++        /// Set by the model, see `OperationalModel::seed_agent_state`.
++        rng: AgentRngSlot = None;
+     }
+ }
+diff --git a/libsimulator/src/operational_models/mod.rs b/libsimulator/src/operational_models/mod.rs
+index d433c96..07515b6 100644
+--- a/libsimulator/src/operational_models/mod.rs
++++ b/libsimulator/src/operational_models/mod.rs
+@@ -10,6 +10,7 @@ mod collision_free_speed_model_tordeux2016;
+ mod custom_model;
+ mod generalized_centrifugal_force_model;
+ mod motivation_collision_free_speed_model;
++pub mod model_state;
+ mod operational_model;
+ mod operational_model_state;
+ mod operational_model_type;
+@@ -28,7 +29,7 @@ pub use generalized_centrifugal_force_model::{
+ pub use motivation_collision_free_speed_model::{
+     MotivationCollisionFreeSpeedModel, MotivationCollisionFreeSpeedModelState,
+ };
+-pub use operational_model::{OperationalModel, validate_constraint};
++pub use operational_model::{Model, ModelState, OperationalModel, validate_constraint};
+ pub use operational_model_state::OperationalModelState;
+ pub use operational_model_type::OperationalModelType;
+ pub use social_force_model::{SocialForceModel, SocialForceModelState};
+diff --git a/libsimulator/src/operational_models/model_state.rs b/libsimulator/src/operational_models/model_state.rs
+new file mode 100644
+index 0000000..dcacdc0
+--- /dev/null
++++ b/libsimulator/src/operational_models/model_state.rs
+@@ -0,0 +1,94 @@
++// SPDX-License-Identifier: LGPL-3.0-or-later
++//! The state of the agents of a model, written down once.
++
++use std::fmt::{self, Display, Formatter};
++
++use crate::{fmt::FmtDouble, kernel::Vector};
++
++/// Declares the state of the agents of a model: the fields, their default values and the names
++/// they are printed with, in the order they are printed in. A field without `as "name"` is not
++/// printed.
++///
++/// ```ignore
++/// model_state! {
++///     pub struct SocialForceModelState, printed as "SFM" {
++///         velocity: Vector = Vector::ZERO, as "velocity";
++///         mass: f64 = 80.0, as "m";
++///     }
++/// }
++/// ```
++///
++/// declares `struct SocialForceModelState { pub velocity: Vector, pub mass: f64 }`, whose
++/// `default()` has these values and which is printed as `SFM[velocity=(0, 0), m=80]`.
++macro_rules! model_state {
++    (
++        $(#[$attribute:meta])*
++        pub struct $name:ident, printed as $label:literal {
++            $(
++                $(#[$field_attribute:meta])*
++                $field:ident: $type:ty = $default:expr $(, as $printed:literal)?;
++            )*
++        }
++    ) => {
++        $(#[$attribute])*
++        #[derive(Clone, Copy, Debug, PartialEq)]
++        pub struct $name {
++            $($(#[$field_attribute])* pub $field: $type,)*
++        }
++
++        impl Default for $name {
++            fn default() -> Self {
++                Self { $($field: $default,)* }
++            }
++        }
++
++        impl ::std::fmt::Display for $name {
++            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
++                let mut fields = $crate::operational_models::model_state::Fields::new(f, $label)?;
++                $($(fields.field($printed, &self.$field)?;)?)*
++                fields.finish()
++            }
++        }
++    };
++}
++pub(crate) use model_state;
++
++/// Writes `label[name=value, name=value]`.
++pub struct Fields<'a, 'b> {
++    f: &'a mut Formatter<'b>,
++    separator: &'static str,
++}
++
++impl<'a, 'b> Fields<'a, 'b> {
++    pub fn new(f: &'a mut Formatter<'b>, label: &str) -> Result<Self, fmt::Error> {
++        write!(f, "{label}[")?;
++        Ok(Self { f, separator: "" })
++    }
++
++    pub fn field(&mut self, name: &str, value: &impl Printed) -> fmt::Result {
++        write!(self.f, "{}{name}=", self.separator)?;
++        self.separator = ", ";
++        value.print(self.f)
++    }
++
++    pub fn finish(self) -> fmt::Result {
++        self.f.write_str("]")
++    }
++}
++
++/// How the value of a field is printed. Doubles are printed like the C++ library {fmt} does.
++pub trait Printed {
++    fn print(&self, f: &mut Formatter<'_>) -> fmt::Result;
++}
++
++impl Printed for f64 {
++    fn print(&self, f: &mut Formatter<'_>) -> fmt::Result {
++        Display::fmt(&FmtDouble(*self), f)
++    }
++}
++
++impl Printed for Vector {
++    fn print(&self, f: &mut Formatter<'_>) -> fmt::Result {
++        Display::fmt(self, f)
++    }
++}
+diff --git a/libsimulator/src/operational_models/operational_model.rs b/libsimulator/src/operational_models/operational_model.rs
+index 87e5873..19995e0 100644
+--- a/libsimulator/src/operational_models/operational_model.rs
++++ b/libsimulator/src/operational_models/operational_model.rs
+@@ -139,3 +139,70 @@ pub trait OperationalModel: Send + Sync {
+         Ok(())
+     }
+ }
++
++/// The state of the agents of one built-in model, i.e. one variant of [`OperationalModelState`].
++pub trait ModelState: Clone + Into<OperationalModelState> {
++    /// The model this is the state of.
++    const MODEL: OperationalModelType;
++
++    /// `state` as the state of this model. Fails with [`Error::WrongStateType`] if it is the
++    /// state of another one.
++    fn of(state: &OperationalModelState) -> Result<&Self>;
++
++    /// [`Self::of`], to change the state.
++    fn of_mut(state: &mut OperationalModelState) -> Result<&mut Self>;
++}
++
++/// An operational model whose agents all have a state of type [`Self::State`].
++///
++/// This is what a model implements. It is an [`OperationalModel`] then, see below: the simulation
++/// hands it the states of its agents as what they are, and tells the model's type from the type
++/// of its state.
++pub trait Model: Send + Sync {
++    type State: ModelState;
++
++    /// See [`OperationalModel::compute_next_state`].
++    fn next_state(
++        &self,
++        current: &Self::State,
++        next: &mut Self::State,
++        step: &AgentStep<'_>,
++    ) -> Result<Vector>;
++
++    /// Fails if `state`, the state of the new `agent`, breaks a constraint of the model. See
++    /// [`OperationalModel::check_model_constraint`].
++    fn check_state(
++        &self,
++        state: &Self::State,
++        agent: &GenericAgent,
++        view: &AgentView<'_>,
++    ) -> Result<()>;
++
++    /// See [`OperationalModel::seed_agent_state`].
++    fn seed_state(&mut self, _state: &mut Self::State) -> Result<()> {
++        Ok(())
++    }
++}
++
++impl<M: Model> OperationalModel for M {
++    fn model_type(&self) -> OperationalModelType {
++        M::State::MODEL
++    }
++
++    fn compute_next_state(
++        &self,
++        current: &OperationalModelState,
++        next: &mut OperationalModelState,
++        step: &AgentStep<'_>,
++    ) -> Result<Vector> {
++        self.next_state(M::State::of(current)?, M::State::of_mut(next)?, step)
++    }
++
++    fn check_model_constraint(&self, agent: &GenericAgent, view: &AgentView<'_>) -> Result<()> {
++        self.check_state(M::State::of(&agent.state)?, agent, view)
++    }
++
++    fn seed_agent_state(&mut self, state: &mut OperationalModelState) -> Result<()> {
++        self.seed_state(M::State::of_mut(state)?)
++    }
++}
+diff --git a/libsimulator/src/operational_models/operational_model_state.rs b/libsimulator/src/operational_models/operational_model_state.rs
+index 866e2fd..e65509f 100644
+--- a/libsimulator/src/operational_models/operational_model_state.rs
++++ b/libsimulator/src/operational_models/operational_model_state.rs
+@@ -57,6 +57,20 @@ macro_rules! operational_model_state {
+             }
+         )*
+ 
++        $(
++            impl $crate::operational_models::ModelState for $state {
++                const MODEL: OperationalModelType = OperationalModelType::$model_type;
++
++                fn of(state: &OperationalModelState) -> Result<&Self> {
++                    state.$get()
++                }
++
++                fn of_mut(state: &mut OperationalModelState) -> Result<&mut Self> {
++                    state.$get_mut()
++                }
++            }
++        )*
++
+         impl Display for OperationalModelState {
+             fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                 match self {
+diff --git a/libsimulator/src/operational_models/social_force_model/social_force_model.rs b/libsimulator/src/operational_models/social_force_model/social_force_model.rs
+index edd03c9..3931770 100644
+--- a/libsimulator/src/operational_models/social_force_model/social_force_model.rs
++++ b/libsimulator/src/operational_models/social_force_model/social_force_model.rs
+@@ -7,10 +7,7 @@ use crate::{
+     fmt::FmtDouble,
+     generic_agent::GenericAgent,
+     kernel::{Point, Vector},
+-    operational_models::{
+-        OperationalModel, OperationalModelState, OperationalModelType,
+-        operational_model::validate_limited_overlap,
+-    },
++    operational_models::{Model, ModelState, operational_model::validate_limited_overlap},
+ };
+ 
+ /// How far ahead to look for a wall. The obstacle force decays with `force_distance` (0.08 m by
+@@ -70,7 +67,7 @@ impl SocialForceModel {
+ 
+     /// Repulsive force acting on an agent from `neighbor`.
+     fn agent_force(&self, current_state: &State, neighbor: &NeighborView<'_>) -> Result<Vector> {
+-        let other = neighbor.state.social_force()?;
++        let other = State::of(&neighbor.state)?;
+         let total_radius = current_state.radius + other.radius;
+ 
+         Ok(self.force_from_separation(
+@@ -127,18 +124,15 @@ impl SocialForceModel {
+     }
+ }
+ 
+-impl OperationalModel for SocialForceModel {
+-    fn model_type(&self) -> OperationalModelType {
+-        OperationalModelType::SocialForce
+-    }
++impl Model for SocialForceModel {
++    type State = State;
+ 
+-    fn compute_next_state(
++    fn next_state(
+         &self,
+-        current: &OperationalModelState,
+-        next: &mut OperationalModelState,
++        current_state: &State,
++        next: &mut State,
+         step: &AgentStep<'_>,
+     ) -> Result<Vector> {
+-        let current_state = current.social_force()?;
+         let mut forces = Self::driving_force(current_state, step.route_orientation())?;
+ 
+         let neighborhood =
+@@ -158,14 +152,18 @@ impl OperationalModel for SocialForceModel {
+         forces += obstacle_f.guarded_division(current_state.mass)?;
+ 
+         let velocity = current_state.velocity + forces * step.dt;
+-        next.social_force_mut()?.velocity = velocity;
++        next.velocity = velocity;
+         Ok(velocity * step.dt)
+     }
+ 
+-    fn check_model_constraint(&self, agent: &GenericAgent, view: &AgentView<'_>) -> Result<()> {
++    fn check_state(
++        &self,
++        state: &State,
++        agent: &GenericAgent,
++        view: &AgentView<'_>,
++    ) -> Result<()> {
+         // none of these constraint are given by the paper but are useful to create a simulation
+         // that does not break immediately
+-        let state = agent.state.social_force()?;
+         validate_positive(state.mass, "mass")?;
+         validate_not_negative(state.desired_speed, "desired speed")?;
+         validate_positive(state.reaction_time, "reaction time")?;
+diff --git a/libsimulator/src/operational_models/social_force_model/social_force_model_state.rs b/libsimulator/src/operational_models/social_force_model/social_force_model_state.rs
+index 3082f17..dccd3a7 100644
+--- a/libsimulator/src/operational_models/social_force_model/social_force_model_state.rs
++++ b/libsimulator/src/operational_models/social_force_model/social_force_model_state.rs
+@@ -1,49 +1,16 @@
+ // SPDX-License-Identifier: LGPL-3.0-or-later
+ 
+-use std::fmt::{self, Display, Formatter};
++use crate::{kernel::Vector, operational_models::model_state::model_state};
+ 
+-use crate::{fmt::FmtDouble, kernel::Vector};
+-
+-#[derive(Clone, Copy, Debug, PartialEq)]
+-pub struct SocialForceModelState {
+-    pub velocity: Vector,
+-    pub mass: f64,
+-    pub desired_speed: f64,
+-    pub reaction_time: f64,
+-    pub agent_scale: f64,
+-    pub obstacle_scale: f64,
+-    pub force_distance: f64,
+-    pub radius: f64,
+-}
+-
+-impl Default for SocialForceModelState {
+-    fn default() -> Self {
+-        Self {
+-            velocity: Vector::ZERO,
+-            mass: 80.0,
+-            desired_speed: 0.8,
+-            reaction_time: 0.5,
+-            agent_scale: 2000.0,
+-            obstacle_scale: 2000.0,
+-            force_distance: 0.08,
+-            radius: 0.3,
+-        }
+-    }
+-}
+-
+-impl Display for SocialForceModelState {
+-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+-        write!(
+-            f,
+-            "SFM[velocity={}, m={}, v0={}, tau={}, A_ped={}, A_obst={}, B={}, r={}]",
+-            self.velocity,
+-            FmtDouble(self.mass),
+-            FmtDouble(self.desired_speed),
+-            FmtDouble(self.reaction_time),
+-            FmtDouble(self.agent_scale),
+-            FmtDouble(self.obstacle_scale),
+-            FmtDouble(self.force_distance),
+-            FmtDouble(self.radius)
+-        )
++model_state! {
++    pub struct SocialForceModelState, printed as "SFM" {
++        velocity: Vector = Vector::ZERO, as "velocity";
++        mass: f64 = 80.0, as "m";
++        desired_speed: f64 = 0.8, as "v0";
++        reaction_time: f64 = 0.5, as "tau";
++        agent_scale: f64 = 2000.0, as "A_ped";
++        obstacle_scale: f64 = 2000.0, as "A_obst";
++        force_distance: f64 = 0.08, as "B";
++        radius: f64 = 0.3, as "r";
+     }
+ }
+diff --git a/python_bindings_jupedsim/anticipation_velocity_model.rs b/python_bindings_jupedsim/anticipation_velocity_model.rs
+index 7a6e986..11b390a 100644
+--- a/python_bindings_jupedsim/anticipation_velocity_model.rs
++++ b/python_bindings_jupedsim/anticipation_velocity_model.rs
+@@ -104,7 +104,6 @@ state_class! {
+     ///     desired_speed: Maximum (free) walking speed of the agent [m/s].
+     ///     radius: Radius of the agent [m].
+     "AnticipationVelocityModelState" PyAnticipationVelocityModelState(AnticipationVelocityModelState),
+-    anticipation_velocity, anticipation_velocity_mut,
+     "(*, orientation=(0.0, 0.0), strength_neighbor_repulsion=8.0, range_neighbor_repulsion=0.1, wall_buffer_distance=0.1, anticipation_time=1.0, reaction_time=0.3, velocity=(0.0, 0.0), time_gap=1.06, desired_speed=1.2, radius=0.2)";
+     orientation, set_orientation: Vector = orientation;
+     strength_neighbor_repulsion, set_strength_neighbor_repulsion: f64 = strength_neighbor_repulsion;
+diff --git a/python_bindings_jupedsim/collision_free_speed_model.rs b/python_bindings_jupedsim/collision_free_speed_model.rs
+index 5cecae0..508d753 100644
+--- a/python_bindings_jupedsim/collision_free_speed_model.rs
++++ b/python_bindings_jupedsim/collision_free_speed_model.rs
+@@ -95,7 +95,6 @@ state_class! {
+     ///     desired_speed: Maximum (free) walking speed of the agent [m/s].
+     ///     radius: Radius of the agent [m].
+     "CollisionFreeSpeedModelState" PyCollisionFreeSpeedModelState(CollisionFreeSpeedModelState),
+-    collision_free_speed, collision_free_speed_mut,
+     "(*, orientation=(0.0, 0.0), strength_neighbor_repulsion=3.34, range_neighbor_repulsion=0.129, strength_geometry_repulsion=5.77, range_geometry_repulsion=0.052, neighbor_repulsion_anisotropy=0.5, time_gap=1.01, desired_speed=1.2, radius=0.119)";
+     orientation, set_orientation: Vector = orientation;
+     strength_neighbor_repulsion, set_strength_neighbor_repulsion: f64 = strength_neighbor_repulsion;
+diff --git a/python_bindings_jupedsim/collision_free_speed_model_tordeux2016.rs b/python_bindings_jupedsim/collision_free_speed_model_tordeux2016.rs
+index 4d03fc7..3a6cffa 100644
+--- a/python_bindings_jupedsim/collision_free_speed_model_tordeux2016.rs
++++ b/python_bindings_jupedsim/collision_free_speed_model_tordeux2016.rs
+@@ -110,7 +110,6 @@ state_class! {
+     ///     desired_speed: Maximum (free) walking speed of the agent [m/s].
+     ///     radius: Radius of the agent [m].
+     "CollisionFreeSpeedModelTordeux2016State" PyCollisionFreeSpeedModelTordeux2016State(CollisionFreeSpeedModelTordeux2016State),
+-    collision_free_speed_tordeux2016, collision_free_speed_tordeux2016_mut,
+     "(*, orientation=(0.0, 0.0), time_gap=1.0, desired_speed=1.2, radius=0.2)";
+     orientation, set_orientation: Vector = orientation;
+     time_gap, set_time_gap: f64 = time_gap;
+diff --git a/python_bindings_jupedsim/generalized_centrifugal_force_model.rs b/python_bindings_jupedsim/generalized_centrifugal_force_model.rs
+index d856717..3ea77d3 100644
+--- a/python_bindings_jupedsim/generalized_centrifugal_force_model.rs
++++ b/python_bindings_jupedsim/generalized_centrifugal_force_model.rs
+@@ -135,7 +135,6 @@ state_class! {
+     ///     b_max: Maximum length of the ellipse semi-axis orthogonal to the
+     ///         movement vector [m].
+     "GeneralizedCentrifugalForceModelState" PyGeneralizedCentrifugalForceModelState(GeneralizedCentrifugalForceModelState),
+-    generalized_centrifugal_force, generalized_centrifugal_force_mut,
+     "(*, orientation=(1.0, 0.0), speed=0.0, desired_direction=(0.0, 0.0), orientation_delay=0, mass=1.0, tau=0.5, desired_speed=1.2, a_v=1.0, a_min=0.2, b_min=0.2, b_max=0.4)";
+     orientation, set_orientation: Vector = orientation;
+     speed, set_speed: f64 = speed;
+diff --git a/python_bindings_jupedsim/motivation_collision_free_speed_model.rs b/python_bindings_jupedsim/motivation_collision_free_speed_model.rs
+index 8fde843..f6fc0c2 100644
+--- a/python_bindings_jupedsim/motivation_collision_free_speed_model.rs
++++ b/python_bindings_jupedsim/motivation_collision_free_speed_model.rs
+@@ -107,7 +107,6 @@ state_class! {
+     ///     heading_angle: Persistent heading used by the temporal relaxation [rad].
+     ///         Managed by the model, rarely set by users.
+     "MotivationCollisionFreeSpeedModelState" PyMotivationCollisionFreeSpeedModelState(MotivationCollisionFreeSpeedModelState),
+-    motivation_collision_free_speed, motivation_collision_free_speed_mut,
+     "(*, orientation=(1.0, 0.0), strength_neighbor_repulsion=8.0, range_neighbor_repulsion=0.1, strength_geometry_repulsion=5.0, range_geometry_repulsion=0.02, range_x_scale=20.0, range_y_scale=8.0, theta_max_upper_bound=1.57, agent_buffer=0.0, time_gap=1.0, desired_speed=1.2, radius=0.2, heading_angle=0.0)";
+     orientation, set_orientation: Vector = orientation;
+     strength_neighbor_repulsion, set_strength_neighbor_repulsion: f64 = strength_neighbor_repulsion;
+diff --git a/python_bindings_jupedsim/operational_model_state.rs b/python_bindings_jupedsim/operational_model_state.rs
+index 357de37..07c4372 100644
+--- a/python_bindings_jupedsim/operational_model_state.rs
++++ b/python_bindings_jupedsim/operational_model_state.rs
+@@ -5,7 +5,7 @@ use pyo3::prelude::*;
+ use simulator::{
+     generic_agent::AgentId,
+     kernel::Vector,
+-    operational_models::{CustomModelState, OperationalModelState},
++    operational_models::{CustomModelState, ModelState, OperationalModelState},
+ };
+ 
+ use crate::{
+@@ -23,12 +23,6 @@ use crate::{
+     warp_driver_model::PyWarpDriverModelState,
+ };
+ 
+-/// The state of one of the built-in models.
+-pub trait BuiltInState: Clone + Into<OperationalModelState> {
+-    fn of(state: &OperationalModelState) -> simulator::Result<&Self>;
+-    fn of_mut(state: &mut OperationalModelState) -> simulator::Result<&mut Self>;
+-}
+-
+ /// What an object of a state class refers to.
+ enum Place<S> {
+     /// A state of its own.
+@@ -39,7 +33,7 @@ enum Place<S> {
+ 
+ pub struct StateCell<S>(Late<Place<S>>);
+ 
+-impl<S: BuiltInState> StateCell<S> {
++impl<S: ModelState> StateCell<S> {
+     pub fn empty(class: &'static str) -> Self {
+         Self(Late::empty(class))
+     }
+@@ -125,7 +119,7 @@ impl Field for Vector {
+ macro_rules! state_class {
+     (
+         $(#[$attribute:meta])*
+-        $name:literal $class:ident($state:ty), $get:ident, $get_mut:ident, $signature:literal;
++        $name:literal $class:ident($state:ty), $signature:literal;
+         $($python:ident, $set:ident: $type:ty = $field:ident;)*
+         $(+ { $($extra:tt)* })?
+     ) => {
+@@ -144,16 +138,6 @@ macro_rules! state_class {
+             pub const FIELDS: &'static [&'static str] = &[$(stringify!($python)),*];
+         }
+ 
+-        impl $crate::operational_model_state::BuiltInState for $state {
+-            fn of(state: &OperationalModelState) -> ::simulator::Result<&Self> {
+-                state.$get()
+-            }
+-
+-            fn of_mut(state: &mut OperationalModelState) -> ::simulator::Result<&mut Self> {
+-                state.$get_mut()
+-            }
+-        }
+-
+         #[pymethods]
+         impl $class {
+             #[new]
+diff --git a/python_bindings_jupedsim/social_force_model.rs b/python_bindings_jupedsim/social_force_model.rs
+index 063acf8..fb63f1e 100644
+--- a/python_bindings_jupedsim/social_force_model.rs
++++ b/python_bindings_jupedsim/social_force_model.rs
+@@ -103,7 +103,6 @@ state_class! {
+     ///
+     /// The read-only attribute ``orientation`` is the normalized ``velocity``.
+     "SocialForceModelState" PySocialForceModelState(SocialForceModelState),
+-    social_force, social_force_mut,
+     "(*, velocity=(0.0, 0.0), mass=80.0, desired_speed=0.8, reaction_time=0.5, agent_scale=2000.0, obstacle_scale=2000.0, force_distance=0.08, radius=0.3)";
+     velocity, set_velocity: Vector = velocity;
+     mass, set_mass: f64 = mass;
+diff --git a/python_bindings_jupedsim/warp_driver_model.rs b/python_bindings_jupedsim/warp_driver_model.rs
+index bc2b871..204bd8a 100644
+--- a/python_bindings_jupedsim/warp_driver_model.rs
++++ b/python_bindings_jupedsim/warp_driver_model.rs
+@@ -133,7 +133,6 @@ state_class! {
+     ///         the agent is not detouring.
+     ///     detour_side: Side of the lateral detour, ``1`` or ``-1``.
+     "WarpDriverModelState" PyWarpDriverModelState(WarpDriverModelState),
+-    warp_driver, warp_driver_mut,
+     "(*, orientation=(0.0, 0.0), radius=0.15, desired_speed=1.2, stuck_time=0.0, displacement_x=0.0, displacement_y=0.0, detour_time=0.0, detour_side=1)";
+     orientation, set_orientation: Vector = orientation;
+     radius, set_radius: f64 = radius;

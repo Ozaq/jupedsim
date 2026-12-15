@@ -1,0 +1,182 @@
+diff --git a/python_bindings_jupedsim/Cargo.toml b/python_bindings_jupedsim/Cargo.toml
+index 6cc16c1..589b7eb 100644
+--- a/python_bindings_jupedsim/Cargo.toml
++++ b/python_bindings_jupedsim/Cargo.toml
+@@ -24,5 +24,5 @@ workspace = true
+ atomic_refcell = "0.1"
+ numpy = "0.30"
+ # One wheel for all versions of Python, from the oldest supported one (requires-python) on.
+-pyo3 = { version = "0.30.1", features = ["abi3-py312"] }
++pyo3 = { version = "0.30.1", features = ["abi3-py312", "experimental-inspect"] }
+ simulator = { path = "../libsimulator" }
+diff --git a/python_bindings_jupedsim/build_info.rs b/python_bindings_jupedsim/build_info.rs
+index d15270f..6abbb7e 100644
+--- a/python_bindings_jupedsim/build_info.rs
++++ b/python_bindings_jupedsim/build_info.rs
+@@ -22,7 +22,7 @@ const LIBRARY_VERSION: &str = env!("CARGO_PKG_VERSION");
+     subclass,
+     weakref
+ )]
+-struct PyBuildInfo;
++pub struct PyBuildInfo;
+ 
+ #[pymethods]
+ impl PyBuildInfo {
+@@ -90,7 +90,7 @@ impl PyBuildInfo {
+ /// Returns:
+ ///     Build information of this module.
+ #[pyfunction]
+-fn get_build_info() -> PyBuildInfo {
++pub fn get_build_info() -> PyBuildInfo {
+     PyBuildInfo
+ }
+ 
+diff --git a/python_bindings_jupedsim/lib.rs b/python_bindings_jupedsim/lib.rs
+index be5f0f0..b5f2737 100644
+--- a/python_bindings_jupedsim/lib.rs
++++ b/python_bindings_jupedsim/lib.rs
+@@ -50,32 +50,64 @@ use pyo3::{prelude::*, types::PyDict};
+ // Runs with the GIL in free-threaded interpreters, too: the simulator is safe to be shared by
+ // threads, but it answers with exceptions, not by waiting, if two of them use a simulation at once.
+ #[pymodule(gil_used = true)]
+-fn pyjupedsim(m: &Bound<'_, PyModule>) -> PyResult<()> {
+-    errors::register(m)?;
+-    logging::register(m)?;
+-    build_info::register(m)?;
+-    trace::register(m)?;
+-    python_model::register(m)?;
+-    generalized_centrifugal_force_model::register(m)?;
+-    collision_free_speed_model_tordeux2016::register(m)?;
+-    collision_free_speed_model::register(m)?;
+-    motivation_collision_free_speed_model::register(m)?;
+-    anticipation_velocity_model::register(m)?;
+-    social_force_model::register(m)?;
+-    warp_driver_model::register(m)?;
+-    agent_view::register(m)?;
+-    region::register(m)?;
+-    geometry::register(m)?;
+-    routing::register(m)?;
+-    agent::register(m)?;
+-    transition::register(m)?;
+-    simulation::register(m)?;
+-    boundary_index::register(m)?;
+-    geometry_builder::register(m)?;
+-    export_public_names(m)
++mod pyjupedsim {
++    use super::*;
++
++    // PROTOTYPE: the classes and functions are declared here for PyO3's introspection (stub
++    // generation). `init` still registers them as before, which turns their attributes into
++    // `property` objects.
++    #[pymodule_export]
++    use crate::{
++        agent::PyAgent,
++        agent_view::{PyAgentStep, PyAgentView, PyNeighborView, PyWallView},
++        anticipation_velocity_model::{
++            PyAnticipationVelocityModel, PyAnticipationVelocityModelState,
++        },
++        build_info::{PyBuildInfo, get_build_info},
++        collision_free_speed_model::{PyCollisionFreeSpeedModel, PyCollisionFreeSpeedModelState},
++        geometry::{PyGeometry, PyPolygon2d},
++        geometry_builder::PyGeometryBuilder,
++        python_model::{PyCustomModelState, PyOperationalModel, PyPythonModel},
++        region::PyRegion,
++        routing::{
++            PyFloorfieldOptions, PyLocation, PySpeedGrid, PySurfaceMeshShortestPathRoutingEngine,
++            PyTravelTimeGrid,
++        },
++        simulation::PySimulation,
++        social_force_model::{PySocialForceModel, PySocialForceModelState},
++        trace::{
++            disable_tracing, dump_traces, enable_tracing, end_trace_event, is_tracing_enabled,
++            start_trace_event,
++        },
++    };
++
++    #[pymodule_init]
++    fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
++        errors::register(m)?;
++        logging::register(m)?;
++        build_info::register(m)?;
++        trace::register(m)?;
++        python_model::register(m)?;
++        generalized_centrifugal_force_model::register(m)?;
++        collision_free_speed_model_tordeux2016::register(m)?;
++        collision_free_speed_model::register(m)?;
++        motivation_collision_free_speed_model::register(m)?;
++        anticipation_velocity_model::register(m)?;
++        social_force_model::register(m)?;
++        warp_driver_model::register(m)?;
++        agent_view::register(m)?;
++        region::register(m)?;
++        geometry::register(m)?;
++        routing::register(m)?;
++        agent::register(m)?;
++        transition::register(m)?;
++        simulation::register(m)?;
++        boundary_index::register(m)?;
++        geometry_builder::register(m)?;
++        export_public_names(m)
++    }
+ }
+ 
+-/// Sets `__all__`.
+ fn export_public_names(m: &Bound<'_, PyModule>) -> PyResult<()> {
+     let names: Bound<'_, PyDict> = m.dict();
+     let mut names: Vec<String> = names.keys().extract()?;
+diff --git a/python_bindings_jupedsim/trace.rs b/python_bindings_jupedsim/trace.rs
+index 476324b..08a5f1d 100644
+--- a/python_bindings_jupedsim/trace.rs
++++ b/python_bindings_jupedsim/trace.rs
+@@ -11,7 +11,7 @@ use crate::{conversion::Arg, errors::call};
+ /// from Python into a temporary trace file. Does nothing if the profiler
+ /// is already enabled.
+ #[pyfunction]
+-fn enable_tracing() {
++pub fn enable_tracing() {
+     tracing::enable();
+ }
+ 
+@@ -19,7 +19,7 @@ fn enable_tracing() {
+ ///
+ /// The recorded trace is discarded; use :func:`dump_traces` to keep it.
+ #[pyfunction]
+-fn disable_tracing() {
++pub fn disable_tracing() {
+     tracing::disable();
+ }
+ 
+@@ -28,7 +28,7 @@ fn disable_tracing() {
+ /// Returns:
+ ///     ``True`` while a tracing session is running.
+ #[pyfunction]
+-fn is_tracing_enabled() -> bool {
++pub fn is_tracing_enabled() -> bool {
+     tracing::is_enabled()
+ }
+ 
+@@ -39,13 +39,13 @@ fn is_tracing_enabled() -> bool {
+ /// Args:
+ ///     name: Name of the trace event.
+ #[pyfunction]
+-fn start_trace_event(name: Arg<String>) {
++pub fn start_trace_event(name: Arg<String>) {
+     tracing::begin_event(Category::Python, &name.0);
+ }
+ 
+ /// Ends the last started trace event on the calling thread.
+ #[pyfunction]
+-fn end_trace_event() {
++pub fn end_trace_event() {
+     tracing::end_event(Category::Python);
+ }
+ 
+@@ -61,7 +61,7 @@ fn end_trace_event() {
+ /// Args:
+ ///     filename: Path of the trace file to write.
+ #[pyfunction]
+-fn dump_traces(filename: Arg<String>) -> PyResult<()> {
++pub fn dump_traces(filename: Arg<String>) -> PyResult<()> {
+     call(|| tracing::dump_and_reset(&filename.0))
+ }
+ 

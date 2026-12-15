@@ -1,0 +1,652 @@
+diff --git a/python_modules/jupedsim/jupedsim/__init__.py b/python_modules/jupedsim/jupedsim/__init__.py
+index d4caa99..f432e80 100644
+--- a/python_modules/jupedsim/jupedsim/__init__.py
++++ b/python_modules/jupedsim/jupedsim/__init__.py
+@@ -71,7 +71,7 @@ from jupedsim.route import (
+     Route,
+ )
+ from jupedsim.serialization import TrajectoryWriter
+-from jupedsim.simulation import Simulation
++from jupedsim.simulation import RunResult, Simulation
+ from jupedsim.target import Exit, RouteTarget, Waypoint
+ 
+ __version__ = get_build_info().library_version
+@@ -128,6 +128,7 @@ __all__ = [
+     "RoundRobinTransition",
+     "Route",
+     "RouteTarget",
++    "RunResult",
+     "Simulation",
+     "SimulationError",
+     "SocialForceModel",
+diff --git a/python_modules/jupedsim/jupedsim/simulation.py b/python_modules/jupedsim/jupedsim/simulation.py
+index 5612a08..90e3b43 100644
+--- a/python_modules/jupedsim/jupedsim/simulation.py
++++ b/python_modules/jupedsim/jupedsim/simulation.py
+@@ -1,9 +1,10 @@
+ # SPDX-License-Identifier: LGPL-3.0-or-later
+ 
+ import copy
++import dataclasses
+ import types
+-from collections.abc import Iterator, Sequence
+-from typing import Any, Self, TypeVar
++from collections.abc import Callable, Iterator, Sequence
++from typing import Any, Literal, Self, TypeVar
+ 
+ import numpy as np
+ import numpy.typing as npt
+@@ -44,7 +45,7 @@ from jupedsim.pyjupedsim import (
+     _Simulation,
+ )
+ from jupedsim.records import RemovalRecord, TargetReachedRecord
+-from jupedsim.route import AGENT_LOCATION, Route, Transition
++from jupedsim.route import AGENT_LOCATION, FixedTransition, Route, Transition
+ from jupedsim.serialization import TrajectoryWriter
+ from jupedsim.target import Exit, RouteTarget, Waypoint
+ 
+@@ -62,6 +63,21 @@ _Handle = TypeVar("_Handle", RouteTarget, Route, Agent)
+ _Value = TypeVar("_Value")
+ 
+ 
++@dataclasses.dataclass(frozen=True, slots=True)
++class RunResult:
++    """How :meth:`Simulation.run` ended. PROTOTYPE."""
++
++    reason: Literal["empty", "max_time", "until"]
++    """``"empty"``: the last agent left; ``"max_time"``: the time limit was
++    reached; ``"until"``: the condition became true."""
++    time: float
++    """Simulated time in seconds at the end."""
++    iterations: int
++    """Iterations done by this call."""
++    agents_left: int
++    """Agents still in the simulation."""
++
++
+ class Simulation:
+     """Defines a simulation of pedestrian movement over a continuous walkable area.
+ 
+@@ -170,6 +186,8 @@ class Simulation:
+         # Target id -> iteration from which on its travel times may differ from
+         # the last ones handed out by _take_travel_time_changes.
+         self._travel_time_changes: dict[int, int] = {}
++        # agent_count, elapsed_time, delta_time, iteration_count at close().
++        self._final: tuple[int, float, float, int] | None = None
+ 
+     def fork(self) -> Self:
+         """Copy the running simulation.
+@@ -240,6 +258,7 @@ class Simulation:
+ 
+         fork._obj = self._obj.fork(copied)
+         fork._writer = None
++        fork._final = None
+         fork.__uses_custom_model = self.__uses_custom_model
+         fork._default_state = self._default_state
+         fork._timer_log_level = self._timer_log_level
+@@ -298,10 +317,27 @@ class Simulation:
+         return RouteTarget(self, target_id)
+ 
+     def add_route(
+-        self, transitions: Sequence[Transition], *, name: str = ""
++        self,
++        transitions: RouteTarget | Sequence[RouteTarget] | Sequence[Transition],
++        *,
++        name: str = "",
+     ) -> Route:
+         """Add a route: a directed graph of targets, given by its transitions.
+ 
++        PROTOTYPE: a target, or a sequence of targets, is the route that leads
++        through them in this order:
++
++        .. code:: python
++
++            sim.add_route(exit_)                    # walk to the exit
++            sim.add_route([waypoint_a, waypoint_b, exit_])
++            # the same as
++            sim.add_route([
++                jps.FixedTransition(jps.AGENT_LOCATION, waypoint_a),
++                jps.FixedTransition(waypoint_a, waypoint_b),
++                jps.FixedTransition(waypoint_b, exit_),
++            ])
++
+         The targets of the route are those in its transitions. The transition leaving
+         :data:`~jupedsim.AGENT_LOCATION` chooses an agent's first target, once, when
+         it joins the route. An agent reaching a target goes on to what the
+@@ -327,6 +363,7 @@ class Simulation:
+                 or the name is already used.
+         """
+         name = self._checked_name(name)
++        transitions = self._as_transitions(transitions)
+         native = []
+         for transition in transitions:
+             for target in transition._targets():
+@@ -342,6 +379,184 @@ class Simulation:
+             )
+         return Route(self, self._obj.add_route(native, name))
+ 
++    @staticmethod
++    def _as_transitions(route: object) -> Sequence[Transition]:
++        if isinstance(route, RouteTarget):
++            route = [route]
++        if isinstance(route, Transition):
++            raise InvalidTypeError(
++                "add_route() takes a list of transitions, got one "
++                f"{type(route).__name__}; put it in a list"
++            )
++        try:
++            items = list(route)  # type: ignore[call-overload]
++        except TypeError:
++            raise InvalidTypeError(
++                "add_route() takes a target, a list of targets or a list of "
++                f"transitions, got {type(route).__name__}"
++            ) from None
++        targets = [item for item in items if isinstance(item, RouteTarget)]
++        if not targets:
++            return items
++        if len(targets) != len(items):
++            raise InvalidTypeError(
++                "add_route() takes either targets or transitions, not both in "
++                "one list; write the transitions between the targets out"
++            )
++        if len(set(targets)) != len(targets):
++            raise InvalidValueError(
++                "a target appears twice in the list; a route with a loop needs "
++                "its transitions written out"
++            )
++        sources = [AGENT_LOCATION, *targets[:-1]]
++        return [FixedTransition(a, b) for a, b in zip(sources, targets)]
++
++    def add_agents(
++        self,
++        positions: Sequence[Location] | npt.ArrayLike,
++        *,
++        region: Region | None = None,
++        route: Route | None = None,
++        first_target: RouteTarget | None = None,
++        steer_to: Location | None = None,
++        state: Any = None,
++        **per_agent: Any,
++    ) -> list[Agent]:
++        """Add many agents at once. PROTOTYPE.
++
++        .. code:: python
++
++            positions = jps.distribute_by_number(...)
++            sim.add_agents(positions, region=room, route=route)
++            # every agent with its own desired speed, all with radius 0.15 m
++            sim.add_agents(
++                positions,
++                region=room,
++                route=route,
++                state=jps.CollisionFreeSpeedModelState(radius=0.15),
++                desired_speed=rng.normal(1.34, 0.26, len(positions)),
++            )
++
++        Args:
++            positions: Locations, or ``(x, y)`` pairs (a list or an array of
++                shape ``(n, 2)``) in ``region``.
++            region: The region of ``(x, y)`` positions.
++            route, first_target, steer_to: As for :meth:`add_agent`, the same
++                for all agents.
++            state: One state that every agent gets a copy of, or one state per
++                agent. The model's default state if not given.
++            **per_agent: Fields of the state that differ from agent to agent,
++                each an array with one value per agent, or one value for all.
++                Built-in models only.
++
++        Returns:
++            Handles to the new agents, in the order of ``positions``.
++
++        Raises:
++            SimulationError: What :meth:`add_agent` raises, with the index and
++                position of the agent that could not be added. The agents
++                before it stay in the simulation.
++        """
++        if region is not None:
++            xy = np.asarray(positions, dtype=float).reshape(-1, 2)
++            locations = [region.at(x, y) for x, y in xy.tolist()]
++        else:
++            locations = list(positions)  # type: ignore[arg-type]
++        count = len(locations)
++        if count == 0:
++            return []
++        if isinstance(state, Sequence):
++            if len(state) != count:
++                raise InvalidValueError(
++                    f"{len(state)} states for {count} agents; give one state "
++                    "or one per agent"
++                )
++            states = list(state)
++        elif state is None and not per_agent:
++            states = [None] * count
++        else:
++            if state is None:
++                if self._default_state is None:
++                    raise InvalidValueError(
++                        "custom models need state=; pass your model's agent state"
++                    )
++                state = self._default_state()
++            states = [copy.deepcopy(state) for _ in range(count)]
++        for field, values in per_agent.items():
++            if state is not None and not hasattr(states[0], field):
++                raise InvalidTypeError(
++                    f"{type(states[0]).__name__} has no field {field!r}"
++                )
++            values = np.broadcast_to(np.asarray(values), (count,)).tolist()
++            for one_state, value in zip(states, values):
++                setattr(one_state, field, value)
++        agents = []
++        for index, (location, one_state) in enumerate(zip(locations, states)):
++            try:
++                agents.append(
++                    self.add_agent(
++                        location,
++                        route=route,
++                        first_target=first_target,
++                        steer_to=steer_to,
++                        state=one_state,
++                    )
++                )
++            except SimulationError as error:
++                where = getattr(location, "xy", location)
++                raise type(error)(
++                    f"agent {index} of {count} at {where}: {error}"
++                ) from error
++        return agents
++
++    def run(
++        self,
++        *,
++        max_time: float,
++        until: Callable[[Self], object] | None = None,
++        stop_when_empty: bool = True,
++    ) -> RunResult:
++        """Iterate until the simulation is empty, or a limit is reached. PROTOTYPE.
++
++        .. code:: python
++
++            result = sim.run(max_time=120)
++            if result.reason != "empty":
++                print(f"{result.agents_left} agents did not get out")
++
++        Args:
++            max_time: Simulated time in seconds, see :meth:`elapsed_time`, at
++                which to stop at the latest.
++            until: Called with the simulation after every iteration; a true
++                result stops the run.
++            stop_when_empty: Stop when no agent is left. Turn it off if agents
++                are added while the simulation runs.
++
++        Returns:
++            Why and when the run ended.
++        """
++        start = self.iteration_count()
++        # Whole iterations: the same count for every way of getting there.
++        last = round(max_time / self.delta_time())
++        reason: Literal["empty", "max_time", "until"] = "max_time"
++        while self.iteration_count() < last:
++            if stop_when_empty and self.agent_count() == 0:
++                reason = "empty"
++                break
++            self.iterate()
++            if until is not None and until(self):
++                reason = "until"
++                break
++        else:
++            if stop_when_empty and self.agent_count() == 0:
++                reason = "empty"
++        return RunResult(
++            reason,
++            self.elapsed_time(),
++            self.iteration_count() - start,
++            self.agent_count(),
++        )
++
+     def add_agent(
+         self,
+         location: Location,
+@@ -712,6 +927,14 @@ class Simulation:
+         """
+         # Before the writer is closed, see iterate. Closing twice is fine.
+         self._obj.check_not_running("close")
++        if self._final is None:
++            # PROTOTYPE: what a finished run is asked for stays readable.
++            self._final = (
++                self._obj.agent_count(),
++                self._obj.elapsed_time(),
++                self._obj.delta_time(),
++                self._obj.iteration_count(),
++            )
+         try:
+             if self._writer:
+                 self._writer.close()
+@@ -739,6 +962,8 @@ class Simulation:
+         Returns:
+             Number of agents in the simulation.
+         """
++        if self._final is not None:
++            return self._final[0]
+         return self._obj.agent_count()
+ 
+     def elapsed_time(self) -> float:
+@@ -747,6 +972,8 @@ class Simulation:
+         Returns:
+             Time in seconds since the start of the simulation.
+         """
++        if self._final is not None:
++            return self._final[1]
+         return self._obj.elapsed_time()
+ 
+     def delta_time(self) -> float:
+@@ -755,6 +982,8 @@ class Simulation:
+         Returns:
+             Time step length of one iteration.
+         """
++        if self._final is not None:
++            return self._final[2]
+         return self._obj.delta_time()
+ 
+     def iteration_count(self) -> int:
+@@ -763,6 +992,8 @@ class Simulation:
+         Returns:
+             Number of iterations performed.
+         """
++        if self._final is not None:
++            return self._final[3]
+         return self._obj.iteration_count()
+ 
+     def agents(self) -> Iterator[Agent]:
+diff --git a/python_modules/jupedsim/jupedsim/target.py b/python_modules/jupedsim/jupedsim/target.py
+index e55b0d4..dcdd42b 100644
+--- a/python_modules/jupedsim/jupedsim/target.py
++++ b/python_modules/jupedsim/jupedsim/target.py
+@@ -15,11 +15,56 @@ if TYPE_CHECKING:
+ Area = shapely.Polygon | Sequence[tuple[float, float]]
+ 
+ 
++def _is_area(value: object) -> bool:
++    if isinstance(value, shapely.Polygon):
++        return True
++    try:
++        points = list(value)  # type: ignore[call-overload]
++        return len(points) >= 3 and all(
++            len(p) == 2 and not isinstance(p[1], Region) for p in points
++        )
++    except TypeError:
++        return False
++
++
+ class _TargetDescription:
+     __slots__ = ("_areas",)
+ 
+-    def __init__(self, areas: Sequence[tuple[Area, Region]]) -> None:
+-        object.__setattr__(self, "_areas", tuple(tuple(a) for a in areas))
++    def __init__(
++        self,
++        areas: Area | Sequence[tuple[Area, Region]],
++        region: Region | None = None,
++    ) -> None:
++        kind = type(self).__name__
++        usage = (
++            f"use {kind}(area, region) or {kind}([(area, region), ...]); an area "
++            "is a shapely.Polygon or a list of (x, y) points"
++        )
++        if region is not None:
++            # PROTOTYPE: the common case, one area in one region.
++            if not isinstance(region, Region):
++                raise TypeError(
++                    f"region must be a Region, got {type(region).__name__}; {usage}"
++                )
++            if not _is_area(areas):
++                raise TypeError(
++                    f"area must be a polygon, got {type(areas).__name__}; {usage}"
++                )
++            pairs: tuple = ((areas, region),)
++        elif _is_area(areas):
++            raise TypeError(
++                f"{kind} needs the region its area lies in; {usage}"
++            )
++        else:
++            try:
++                pairs = tuple(tuple(a) for a in areas)  # type: ignore[union-attr]
++            except TypeError:
++                pairs = ((),)
++            for pair in pairs:
++                # Whether the area is a valid polygon is for add_target to say.
++                if not (len(pair) == 2 and isinstance(pair[1], Region)):
++                    raise TypeError(f"expected pairs of area and region; {usage}")
++        object.__setattr__(self, "_areas", pairs)
+ 
+     @property
+     def areas(self) -> tuple[tuple[Area, Region], ...]:
+@@ -38,11 +83,18 @@ class Waypoint(_TargetDescription):
+ 
+     An agent reaches the waypoint when it stands in any one of its areas.
+ 
++    .. code:: python
++
++        jps.Waypoint(area, region)                    # one area
++        jps.Waypoint([(area_1, region_1), (area_2, region_2)])
++
+     Args:
+-        areas: Pairs of an area and the region it lies in. An area is a
+-            :class:`~shapely.Polygon` without holes or a sequence of at least three
+-            ``(x, y)`` points. Only the part of an area inside its region belongs to
+-            the waypoint. Areas may lie in different regions.
++        areas: One area, with ``region``, or pairs of an area and the region it
++            lies in. An area is a :class:`~shapely.Polygon` without holes or a
++            sequence of at least three ``(x, y)`` points. Only the part of an
++            area inside its region belongs to the waypoint. Areas may lie in
++            different regions.
++        region: The region of the one area.
+     """
+ 
+     __slots__ = ()
+diff --git a/python_modules/jupedsim/tests/test_setup_shorthand.py b/python_modules/jupedsim/tests/test_setup_shorthand.py
+new file mode 100644
+index 0000000..d92d5cd
+--- /dev/null
++++ b/python_modules/jupedsim/tests/test_setup_shorthand.py
+@@ -0,0 +1,182 @@
++# SPDX-License-Identifier: LGPL-3.0-or-later
++"""PROTOTYPE: short forms for the common set-up, and Simulation.run()."""
++
++import jupedsim as jps
++import numpy as np
++import pytest
++import shapely
++
++
++@pytest.fixture
++def sim_and_room():
++    builder = jps.GeometryBuilder()
++    room = builder.add_region(polygon=shapely.box(0, 0, 10, 10), height=0.0)
++    sim = jps.Simulation(
++        model=jps.CollisionFreeSpeedModel(), geometry=builder.build()
++    )
++    return sim, room
++
++
++POSITIONS = [(1.0, 2.0), (1.0, 5.0), (1.0, 8.0), (2.5, 3.5)]
++
++
++def _trace(sim, iterations=400):
++    frames = []
++    for _ in range(iterations):
++        sim.iterate()
++        frames.append(sim.agent_locations()[1])
++    return frames
++
++
++def test_short_and_long_form_give_the_same_trajectories_bit_for_bit():
++    def long_form():
++        builder = jps.GeometryBuilder()
++        room = builder.add_region(polygon=shapely.box(0, 0, 10, 10), height=0.0)
++        sim = jps.Simulation(
++            model=jps.CollisionFreeSpeedModel(), geometry=builder.build()
++        )
++        a = sim.add_target(jps.Waypoint([(shapely.box(4, 0, 5, 10), room)]))
++        b = sim.add_target(jps.Exit([(shapely.box(9, 4, 10, 6), room)]))
++        route = sim.add_route(
++            [
++                jps.FixedTransition(jps.AGENT_LOCATION, a),
++                jps.FixedTransition(a, b),
++            ]
++        )
++        for (x, y), speed in zip(POSITIONS, [0.8, 1.0, 1.2, 1.4]):
++            sim.add_agent(
++                room.at(x, y),
++                route=route,
++                state=jps.CollisionFreeSpeedModelState(
++                    radius=0.15, desired_speed=speed
++                ),
++            )
++        return _trace(sim)
++
++    def short_form():
++        builder = jps.GeometryBuilder()
++        room = builder.add_region(polygon=shapely.box(0, 0, 10, 10), height=0.0)
++        sim = jps.Simulation(
++            model=jps.CollisionFreeSpeedModel(), geometry=builder.build()
++        )
++        a = sim.add_target(jps.Waypoint(shapely.box(4, 0, 5, 10), room))
++        b = sim.add_target(jps.Exit(shapely.box(9, 4, 10, 6), room))
++        sim.add_agents(
++            POSITIONS,
++            region=room,
++            route=sim.add_route([a, b]),
++            state=jps.CollisionFreeSpeedModelState(radius=0.15),
++            desired_speed=np.array([0.8, 1.0, 1.2, 1.4]),
++        )
++        return _trace(sim)
++
++    for long, short in zip(long_form(), short_form(), strict=True):
++        assert long.tobytes() == short.tobytes()
++
++
++def test_one_area_and_list_of_pairs_describe_the_same_target(sim_and_room):
++    _, room = sim_and_room
++    area = shapely.box(9, 4, 10, 6)
++    assert jps.Exit(area, room).areas == jps.Exit([(area, room)]).areas
++    points = [(9, 4), (10, 4), (10, 6), (9, 6)]
++    assert jps.Waypoint(points, room).areas == ((points, room),)
++
++
++@pytest.mark.parametrize(
++    "arguments, message",
++    [
++        ((shapely.box(9, 4, 10, 6),), "needs the region its area lies in"),
++        (([shapely.box(9, 4, 10, 6)],), "expected pairs of area and region"),
++        (([[(9, 4), (10, 4), (10, 6), (9, 6)]],), "expected pairs of area"),
++        (([(9, 4), (10, 4), (10, 6), (9, 6)],), "needs the region"),
++        ((shapely.box(9, 4, 10, 6), "room"), "region must be a Region"),
++    ],
++)
++def test_wrong_shapes_say_what_is_expected(arguments, message):
++    with pytest.raises(TypeError, match=message) as error:
++        jps.Exit(*arguments)
++    assert "Exit(area, region)" in str(error.value)
++
++
++def test_route_from_targets(sim_and_room):
++    sim, room = sim_and_room
++    a = sim.add_target(jps.Waypoint(shapely.box(4, 0, 5, 10), room))
++    b = sim.add_target(jps.Exit(shapely.box(9, 4, 10, 6), room))
++    straight = sim.add_route(b)
++    chain = sim.add_route([a, b], name="via a")
++    assert sim.add_agent(room.at(1, 1), route=straight).current_target == b
++    assert sim.add_agent(room.at(1, 3), route=chain).current_target == a
++    assert chain.name == "via a"
++    with pytest.raises(TypeError, match="either targets or transitions"):
++        sim.add_route([a, jps.FixedTransition(a, b)])
++    with pytest.raises(TypeError, match="put it in a list"):
++        sim.add_route(jps.FixedTransition(jps.AGENT_LOCATION, b))
++    with pytest.raises(ValueError, match="appears twice"):
++        sim.add_route([a, b, a])
++
++
++def test_add_agents_forms(sim_and_room):
++    sim, room = sim_and_room
++    route = sim.add_route(
++        sim.add_target(jps.Exit(shapely.box(9, 4, 10, 6), room))
++    )
++    first = sim.add_agents(POSITIONS[:2], region=room, route=route)
++    assert [a.location.xy for a in first] == POSITIONS[:2]
++    assert first[0].state.radius == jps.CollisionFreeSpeedModelState().radius
++    second = sim.add_agents(
++        [room.at(*p) for p in POSITIONS[2:]],
++        route=route,
++        state=[
++            jps.CollisionFreeSpeedModelState(desired_speed=0.5),
++            jps.CollisionFreeSpeedModelState(desired_speed=0.7),
++        ],
++    )
++    assert [a.state.desired_speed for a in second] == [0.5, 0.7]
++    assert sim.add_agents([], region=room, route=route) == []
++    assert sim.agent_count() == 4
++
++
++def test_add_agents_names_the_agent_that_failed(sim_and_room):
++    sim, room = sim_and_room
++    route = sim.add_route(
++        sim.add_target(jps.Exit(shapely.box(9, 4, 10, 6), room))
++    )
++    with pytest.raises(
++        jps.SimulationError, match=r"agent 1 of 2 at \(0.05, 5.0\): .*too close"
++    ):
++        sim.add_agents([(5, 5), (0.05, 5)], region=room, route=route)
++    with pytest.raises(TypeError, match="has no field 'v0'"):
++        sim.add_agents([(3, 3)], region=room, route=route, v0=1.0)
++
++
++def test_run_stops_when_empty_or_at_the_limit(sim_and_room):
++    sim, room = sim_and_room
++    route = sim.add_route(
++        sim.add_target(jps.Exit(shapely.box(9, 4, 10, 6), room))
++    )
++    sim.add_agents(POSITIONS, region=room, route=route)
++    result = sim.run(max_time=2.0)
++    assert (result.reason, result.iterations) == ("max_time", 200)
++    assert result.agents_left == 4 and result.time == sim.elapsed_time()
++    result = sim.run(max_time=60, until=lambda s: s.agent_count() <= 2)
++    assert result.reason == "until" and result.agents_left == 2
++    result = sim.run(max_time=60)
++    assert result.reason == "empty" and result.agents_left == 0
++    assert result.time < 60
++    assert sim.run(max_time=60).iterations == 0
++
++
++def test_final_values_stay_readable_after_close(sim_and_room):
++    sim, room = sim_and_room
++    route = sim.add_route(
++        sim.add_target(jps.Exit(shapely.box(9, 4, 10, 6), room))
++    )
++    sim.add_agents(POSITIONS, region=room, route=route)
++    with sim:
++        sim.run(max_time=1.0)
++    assert sim.elapsed_time() == 1.0
++    assert sim.iteration_count() == 100
++    assert sim.agent_count() == 4
++    assert sim.delta_time() == 0.01
++    with pytest.raises(jps.SimulationError):
++        sim.iterate()
+diff --git a/python_modules/jupedsim/tests/test_threads.py b/python_modules/jupedsim/tests/test_threads.py
+index 12f37ec..990a1ef 100644
+--- a/python_modules/jupedsim/tests/test_threads.py
++++ b/python_modules/jupedsim/tests/test_threads.py
+@@ -689,11 +689,12 @@ def test_close_lets_go_of_a_python_model_and_its_states():
+     del model, agent
+     crowd.sim.close()
+     # The model and two generations of states.
++    # PROTOTYPE: agent_count() of a closed simulation is the count at close().
+     assert outcomes == 7 * [
+-        [
++        [3]
++        + [
+             f"{operation} is not allowed in state Closed"
+             for operation in (
+-                "agent_count",
+                 "agent",
+                 "agents_in_range",
+                 "iterate",

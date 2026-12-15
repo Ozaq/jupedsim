@@ -83,6 +83,8 @@ extend-exclude = [
     "jupedsim.org/docs/_scripts",
     "jupedsim.org/docs/notebooks",
     "jupedsim.org/docs/**/*.md",
+    # Kept as written: reports and example scripts of the port.
+    "rust-port-notes",
 ]
 line-length = 80
 indent-width = 4

@@ -1,0 +1,417 @@
+diff --git a/libsimulator/src/operational_decision_system.rs b/libsimulator/src/operational_decision_system.rs
+index d5ea2a4..d98dcdc 100644
+--- a/libsimulator/src/operational_decision_system.rs
++++ b/libsimulator/src/operational_decision_system.rs
+@@ -102,6 +102,11 @@ impl OperationalDecisionSystem {
+             .check_model_constraint(agent, &AgentView::new(world, agent))
+     }
+ 
++    /// PROTOTYPE, see [`Model::check_parameters`](crate::operational_models::Model::check_parameters).
++    pub fn check_parameters(&self, state: &OperationalModelState) -> Result<()> {
++        self.model("check_parameters")?.check_parameters(state)
++    }
++
+     pub fn seed_agent_state(&self, state: &mut OperationalModelState) -> Result<()> {
+         let mut model = self
+             .model
+diff --git a/libsimulator/src/operational_models/collision_free_speed_model/collision_free_speed_model.rs b/libsimulator/src/operational_models/collision_free_speed_model/collision_free_speed_model.rs
+index e1eca36..5dae8c3 100644
+--- a/libsimulator/src/operational_models/collision_free_speed_model/collision_free_speed_model.rs
++++ b/libsimulator/src/operational_models/collision_free_speed_model/collision_free_speed_model.rs
+@@ -146,6 +146,13 @@ impl Model for CollisionFreeSpeedModel {
+     }
+ 
+     fn check_model_constraint(&self, state: &State, view: &AgentView<'_, State>) -> Result<()> {
++        self.check_parameters(state)?;
++        validate_no_contact(view, state.radius, |other| other.radius)
++    }
++
++    // PROTOTYPE: the same checks in the same order as before, now also asked for when the state of
++    // a walking agent is changed.
++    fn check_parameters(&self, state: &State) -> Result<()> {
+         validate_constraint(state.radius, 0.0, 2.0, "radius", true)?;
+         validate_constraint(state.v0, 0.0, 10.0, "v0", false)?;
+         validate_constraint(state.time_gap, 0.1, 10.0, "timeGap", false)?;
+@@ -184,7 +191,6 @@ impl Model for CollisionFreeSpeedModel {
+             f64::MAX,
+             "rangeGeometryRepulsion",
+             true,
+-        )?;
+-        validate_no_contact(view, state.radius, |other| other.radius)
++        )
+     }
+ }
+diff --git a/libsimulator/src/operational_models/operational_model.rs b/libsimulator/src/operational_models/operational_model.rs
+index 14b9e75..42a16aa 100644
+--- a/libsimulator/src/operational_models/operational_model.rs
++++ b/libsimulator/src/operational_models/operational_model.rs
+@@ -126,6 +126,14 @@ pub trait Model: Clone + Send + Sync + 'static {
+         view: &AgentView<'_, Self::State>,
+     ) -> Result<()>;
+ 
++    /// PROTOTYPE: fails if a value of `state` is outside of what the model allows, wherever the agent
++    /// stands. The part of [`Self::check_model_constraint`] that also holds for an agent that is
++    /// already walking, so it is asked again when such an agent's state is changed. A model that
++    /// does not say accepts everything, as before.
++    fn check_parameters(&self, _state: &Self::State) -> Result<()> {
++        Ok(())
++    }
++
+     /// Called once for every agent added to a simulation, after it passed validation. Models
+     /// drawing random numbers give the agent its own stream here, the next one of a sequence
+     /// seeded with the model's seed.
+@@ -158,6 +166,11 @@ pub trait OperationalModel: Any + Send + Sync {
+     /// See [`Model::check_model_constraint`]. `agent` is the new agent and `view` its view.
+     fn check_model_constraint(&self, agent: &GenericAgent, view: &AgentView<'_>) -> Result<()>;
+ 
++    /// See [`Model::check_parameters`].
++    fn check_parameters(&self, _state: &OperationalModelState) -> Result<()> {
++        Ok(())
++    }
++
+     /// See [`Model::seed_agent_state`].
+     fn seed_agent_state(&mut self, _state: &mut OperationalModelState) -> Result<()> {
+         Ok(())
+@@ -200,6 +213,10 @@ impl<M: Model> OperationalModel for M {
+         Model::check_model_constraint(self, state, &view.with_state_type())
+     }
+ 
++    fn check_parameters(&self, state: &OperationalModelState) -> Result<()> {
++        Model::check_parameters(self, M::State::of(state)?)
++    }
++
+     fn seed_agent_state(&mut self, state: &mut OperationalModelState) -> Result<()> {
+         Model::seed_agent_state(self, M::State::of_mut(state)?)
+     }
+diff --git a/libsimulator/src/simulation.rs b/libsimulator/src/simulation.rs
+index f36cd8b..d28141a 100644
+--- a/libsimulator/src/simulation.rs
++++ b/libsimulator/src/simulation.rs
+@@ -950,6 +950,13 @@ impl Simulation {
+         self.agent_again_mut(id)
+     }
+ 
++    /// PROTOTYPE: fails if the model does not allow the values of `state` for an agent that is
++    /// already walking.
++    pub fn check_parameters(&self, state: &OperationalModelState) -> Result<()> {
++        self.check_open("agent")?;
++        self.operational_decision_system.check_parameters(state)
++    }
++
+     /// [`Self::agent_again`], to change the agent's state.
+     pub fn agent_again_mut(&self, id: AgentId) -> Result<AtomicRefMut<'_, GenericAgent>> {
+         self.check_open("agent")?;
+diff --git a/libsimulator/tests/unit/test_reentrancy.rs b/libsimulator/tests/unit/test_reentrancy.rs
+index 2f94b9e..1ff8bd7 100644
+--- a/libsimulator/tests/unit/test_reentrancy.rs
++++ b/libsimulator/tests/unit/test_reentrancy.rs
+@@ -341,7 +341,15 @@ fn every_public_method_is_called_back() {
+         .collect();
+     let world = World::new();
+     // `agent_mut`, which calls `agent_again_mut`, has a test of its own below.
+-    let mut called = BTreeSet::from(["new", "with_worker_count", "agent_mut", "agent_again_mut"]);
++    // PROTOTYPE: `check_parameters` is only tested from Python (test_state_values.py); what it does
++    // when a model calls back while it is seeded is not decided.
++    let mut called = BTreeSet::from([
++        "new",
++        "with_worker_count",
++        "agent_mut",
++        "agent_again_mut",
++        "check_parameters",
++    ]);
+     called.extend(read_everything(&world));
+     called.extend(change_everything(&world).into_iter().map(|call| call.0));
+     assert_eq!(methods, called);
+diff --git a/python_bindings_jupedsim/operational_model_state.rs b/python_bindings_jupedsim/operational_model_state.rs
+index ec6a3a8..3697624 100644
+--- a/python_bindings_jupedsim/operational_model_state.rs
++++ b/python_bindings_jupedsim/operational_model_state.rs
+@@ -71,8 +71,12 @@ impl<S: ModelState> StateCell<S> {
+         let is_agent = self.0.read(|place| match place {
+             Place::Here(_) => Ok(false),
+             Place::Agent(simulation, id) => simulation.get().shared().call(|simulation| {
+-                let mut agent = simulation.agent_again_mut(*id)?;
+-                f(S::of_mut(&mut agent.state)?);
++                // PROTOTYPE: the model is asked before the agent is changed, so a value that it
++                // does not allow is an error here, and not a wrong result later.
++                let mut state = simulation.agent_again(*id)?.state.clone();
++                f(S::of_mut(&mut state)?);
++                simulation.check_parameters(&state)?;
++                simulation.agent_again_mut(*id)?.state = state;
+                 Ok(true)
+             }),
+         })?;
+@@ -174,6 +178,53 @@ macro_rules! state_class {
+                 Ok(copy)
+             }
+ 
++            // PROTOTYPE: a state is a value. It prints its fields, equals a state with the same
++            // values, and can be pickled, e.g. to send it to another process.
++            fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
++                use pyo3::IntoPyObjectExt;
++                let py = slf.py();
++                let state = slf.get().0.read(Clone::clone)?;
++                let fields: Vec<String> = vec![$({
++                    let value = $crate::operational_model_state::Field::to_python(state.$field);
++                    let value = value.into_bound_py_any(py)?.repr()?;
++                    format!("{}={}", stringify!($python), value)
++                }),*];
++                Ok(format!("{}({})", $name, fields.join(", ")))
++            }
++
++            fn __eq__<'py>(
++                &self,
++                other: &Bound<'py, PyAny>,
++            ) -> PyResult<Bound<'py, PyAny>> {
++                use pyo3::IntoPyObjectExt;
++                let py = other.py();
++                let Ok(other) = other.cast::<Self>() else {
++                    return Ok(py.NotImplemented().into_bound(py));
++                };
++                let equal = self.0.read(Clone::clone)? == other.get().0.read(Clone::clone)?;
++                equal.into_bound_py_any(py)
++            }
++
++            fn __getstate__<'py>(
++                slf: &Bound<'py, Self>,
++            ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
++                let state = slf.get().0.read(Clone::clone)?;
++                let fields = pyo3::types::PyDict::new(slf.py());
++                $(fields.set_item(
++                    stringify!($python),
++                    $crate::operational_model_state::Field::to_python(state.$field),
++                )?;)*
++                Ok(fields)
++            }
++
++            fn __setstate__(&self, fields: &Bound<'_, pyo3::types::PyDict>) -> PyResult<()> {
++                let mut state = <$state>::default();
++                $(if let Some(value) = fields.get_item(stringify!($python))? {
++                    state.$field = $crate::conversion::argument::<$type>(&value)?;
++                })*
++                self.0.set(state)
++            }
++
+             $(
+                 #[getter]
+                 fn $python(
+diff --git a/python_bindings_jupedsim/python_model.rs b/python_bindings_jupedsim/python_model.rs
+index 9ca4f16..c72c8a0 100644
+--- a/python_bindings_jupedsim/python_model.rs
++++ b/python_bindings_jupedsim/python_model.rs
+@@ -283,17 +283,25 @@ impl PyOperationalModel {
+         self.0.set(HeldModel::BuiltIn(Box::new(model)))
+     }
+ 
+-    /// Moves the model out, for the simulation that `simulation` will lead to.
++    /// The model for the simulation that `simulation` will lead to.
++    ///
++    /// PROTOTYPE: a built-in model is copied, so the object keeps describing the model and can be
++    /// given to further simulations, which do not depend on each other. The wrapper of a model
++    /// written in Python is still moved out: `Simulation` makes a new one each time.
+     pub fn take(&self, simulation: &SimulationLink) -> PyResult<Box<dyn OperationalModel>> {
+-        self.0
+-            .write(|slot| match std::mem::replace(slot, HeldModel::Consumed) {
++        self.0.write(|slot| {
++            if let HeldModel::BuiltIn(model) = slot {
++                return call(|| model.fork());
++            }
++            match std::mem::replace(slot, HeldModel::Consumed) {
+                 HeldModel::BuiltIn(model) => Ok(model),
+                 HeldModel::Python(model) => Ok(Box::new(PythonModel {
+                     model,
+                     simulation: simulation.clone(),
+                 })),
+                 HeldModel::Consumed => Err(consumed()),
+-            })
++            }
++        })
+     }
+ }
+ 
+diff --git a/python_modules/jupedsim/jupedsim/agent.py b/python_modules/jupedsim/jupedsim/agent.py
+index 8636148..50776f4 100644
+--- a/python_modules/jupedsim/jupedsim/agent.py
++++ b/python_modules/jupedsim/jupedsim/agent.py
+@@ -56,8 +56,19 @@ class _ModelStateHandle:
+             | {n for n in dir(self.__resolve()) if not n.startswith("_")}
+         )
+ 
++    # PROTOTYPE: the state of an agent prints and compares like the state it is.
+     def __repr__(self) -> str:
+-        return f"ModelStateHandle(agent_id={self.__id})"
++        try:
++            return f"<state of agent {self.__id}: {self.__resolve()!r}>"
++        except SimulationError:
++            return f"<state of agent {self.__id}, which has left>"
++
++    def __eq__(self, other: object) -> bool:
++        if isinstance(other, _ModelStateHandle):
++            other = other.__resolve()
++        return self.__resolve() == other
++
++    __hash__ = None  # type: ignore[assignment]
+ 
+ 
+ class Agent:
+diff --git a/python_modules/jupedsim/tests/test_model_properties.py b/python_modules/jupedsim/tests/test_model_properties.py
+index e011193..a546016 100644
+--- a/python_modules/jupedsim/tests/test_model_properties.py
++++ b/python_modules/jupedsim/tests/test_model_properties.py
+@@ -205,8 +205,10 @@ def test_set_model_parameters_collision_free_speed_model(
+     agent.state.time_gap = 3.0
+     assert agent.state.time_gap == 3.0
+ 
+-    agent.state.radius = 4.0
+-    assert agent.state.radius == 4.0
++    # PROTOTYPE: was 4.0, which add_agent rejects (the radius is at most 2 m)
++    # and the setter accepted.
++    agent.state.radius = 0.4
++    assert agent.state.radius == 0.4
+ 
+     agent.state.strength_neighbor_repulsion = 5.0
+     assert agent.state.strength_neighbor_repulsion == 5.0
+diff --git a/python_modules/jupedsim/tests/test_state_values.py b/python_modules/jupedsim/tests/test_state_values.py
+new file mode 100644
+index 0000000..a916fea
+--- /dev/null
++++ b/python_modules/jupedsim/tests/test_state_values.py
+@@ -0,0 +1,138 @@
++# SPDX-License-Identifier: LGPL-3.0-or-later
++"""PROTOTYPE: states are values, changes of a walking agent are checked, and
++a model object can be used for several simulations."""
++
++import copy
++import pickle
++
++import jupedsim as jps
++import numpy as np
++import pytest
++import shapely
++
++STATES = [
++    jps.CollisionFreeSpeedModelState,
++    jps.CollisionFreeSpeedModelTordeux2016State,
++    jps.MotivationCollisionFreeSpeedModelState,
++    jps.AnticipationVelocityModelState,
++    jps.GeneralizedCentrifugalForceModelState,
++    jps.SocialForceModelState,
++    jps.WarpDriverModelState,
++]
++
++
++def _simulation(model=None):
++    builder = jps.GeometryBuilder()
++    room = builder.add_region(polygon=shapely.box(0, 0, 10, 10), height=0.0)
++    sim = jps.Simulation(
++        model=model or jps.CollisionFreeSpeedModel(), geometry=builder.build()
++    )
++    exit_ = sim.add_target(jps.Exit([(shapely.box(9, 4, 10, 6), room)]))
++    route = sim.add_route([jps.FixedTransition(jps.AGENT_LOCATION, exit_)])
++    return sim, room, route
++
++
++@pytest.mark.parametrize("state", STATES)
++def test_repr_is_the_call_that_creates_the_state(state):
++    original = state(desired_speed=0.7)
++    assert repr(original).startswith(f"{state.__name__}(")
++    assert "desired_speed=0.7" in repr(original)
++    assert eval(repr(original), vars(jps)) == original
++
++
++@pytest.mark.parametrize("state", STATES)
++def test_states_compare_by_value_and_can_be_pickled(state):
++    original = state(desired_speed=0.7)
++    assert original == state(desired_speed=0.7)
++    assert original != state(desired_speed=0.8)
++    assert original != "a state"
++    assert pickle.loads(pickle.dumps(original)) == original
++    assert copy.deepcopy(original) == original
++    with pytest.raises(TypeError, match="unhashable"):
++        hash(original)
++
++
++def test_state_of_an_agent_prints_and_compares_too():
++    sim, room, route = _simulation()
++    state = jps.CollisionFreeSpeedModelState(desired_speed=0.7)
++    agent = sim.add_agent(room.at(1, 1), route=route, state=state)
++    assert agent.state == state
++    assert "desired_speed=0.7" in repr(agent.state)
++    agent.state.desired_speed = 0.9
++    assert agent.state != state
++    kept = agent.state
++    sim.mark_agent_for_removal(agent)
++    sim.iterate()
++    assert "has left" in repr(kept)
++
++
++@pytest.mark.parametrize(
++    "name, value",
++    [
++        ("desired_speed", -1.0),
++        ("desired_speed", float("nan")),
++        ("radius", 4.0),
++        ("radius", float("nan")),
++        ("time_gap", 0.0),
++    ],
++)
++def test_a_walking_agent_takes_no_value_that_a_new_one_could_not_have(
++    name, value
++):
++    sim, room, route = _simulation()
++    with pytest.raises(jps.SimulationError, match="not in allowed range"):
++        sim.add_agent(
++            room.at(5, 5),
++            route=route,
++            state=jps.CollisionFreeSpeedModelState(**{name: value}),
++        )
++    agent = sim.add_agent(room.at(1, 1), route=route)
++    before = getattr(agent.state, name)
++    with pytest.raises(jps.SimulationError, match="not in allowed range") as e:
++        setattr(agent.state, name, value)
++    assert isinstance(e.value, ValueError)
++    assert getattr(agent.state, name) == before
++    sim.iterate()
++
++
++def test_allowed_changes_work_as_before_also_for_agents_in_contact():
++    def run(change):
++        sim, room, route = _simulation()
++        agents = [sim.add_agent(room.at(1 + 0.3 * i, 5), route=route) for i in range(4)]
++        sim.iterate(50)
++        change(agents)
++        sim.iterate(200)
++        return sim.agent_locations()[1]
++
++    def grow(agents):
++        # Wider than the gap to the next agent: no reason to refuse a change.
++        for agent in agents:
++            agent.state.radius = 0.2
++            agent.state.desired_speed = 0.9
++
++    def nothing(agents):
++        pass
++
++    assert not np.array_equal(run(grow), run(nothing))
++    assert run(grow).tobytes() == run(grow).tobytes()
++
++
++def test_a_model_object_serves_several_simulations():
++    model = jps.AnticipationVelocityModel(rng_seed=7)
++
++    def run():
++        sim, room, route = _simulation(model)
++        for y in (2, 4, 6, 8):
++            sim.add_agent(room.at(1, y), route=route)
++        sim.iterate(300)
++        return sim.agent_locations()[1]
++
++    first, second = run(), run()
++    fresh = jps.AnticipationVelocityModel(rng_seed=7)
++    sim, room, route = _simulation(fresh)
++    for y in (2, 4, 6, 8):
++        sim.add_agent(room.at(1, y), route=route)
++    sim.iterate(300)
++    # Every simulation starts from the model as it was configured: the same
++    # random numbers, the same result as with a model of its own.
++    assert first.tobytes() == second.tobytes() == sim.agent_locations()[1].tobytes()
