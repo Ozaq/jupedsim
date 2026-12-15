@@ -22,8 +22,8 @@ Task 5 I1/I2, Task 6 I1, Task 7 I1, Task 12 I1, Task 13 I1, per their `fixed` li
 had a Critical finding). Task 15 I1 was only documented in the HANDOVER (open item 9) and is
 listed below. Every numbered finding of every review appears either in its task's `fixed` line
 or in a `deferred-minor` line: no finding was silently dropped. The 36 `deferred-minor` lines
-plus Task 15 I1 map to 21 open entries (some merged) and 9 resolved ones (two of them,
-T13-M6 and T14-M3, resolved after the plan, on the PR).
+plus Task 15 I1 map to 20 open entries (some merged) and 10 resolved ones (three of them,
+T13-M6, T14-M3 and T14-M6, resolved after the plan).
 
 ## Summary
 
@@ -49,10 +49,9 @@ T13-M6 and T14-M3, resolved after the plan, on the PR).
 | [T15-M7](#t15-m7-website-vv-passes-no---source-sha) | `website-vv` passes no `--source-sha` | CMake | open | user |
 | [T14-M2](#t14-m2-vvstable-is-a-dead-link-until-the-first-vvyml-publish) | Dead `/vv/stable/` link before first publish | CI workflows | open | user |
 | [T14-M5](#t14-m5-vvyml-notebook-jobs-cannot-run-before-the-20-release) | `vv.yml` cannot run before 2.0 | CI workflows | open | user |
-| [T14-M6](#t14-m6-concurrency-only-on-the-publish-job) | Concurrency only on `publish` | CI workflows | open | later work |
 | T1-M3, T3-M4, T3-M5, T3-M6, T3-M7, T4-M1, T11-M4 | see [Resolved deferred findings](#resolved-deferred-findings) | various | resolved | — |
 
-Counts: 23 open, 0 partly resolved, 7 resolved, 0 silently dropped.
+Counts: 22 open, 0 partly resolved, 8 resolved, 0 silently dropped.
 
 ---
 
@@ -471,23 +470,6 @@ Counts: 23 open, 0 partly resolved, 7 resolved, 0 silently dropped.
 - **Why deferred:** named in the HANDOVER; a dry-run input "could be added later".
 - **State: open.**
 
-### T14-M6: concurrency only on the `publish` job
-
-- **Origin:** `reviews/task-14.md` Minor 6 (range `8820b702a..b8ef3aabf`).
-- **Files (HEAD):** `.github/workflows/vv.yml:52-56` (`run`, no concurrency),
-  `:160-162` (`publish`: `group: pages-vv`, `cancel-in-progress: false`).
-- **Problem:** as in `docs.yml`, only `publish` is serialised, but the phase before it now
-  takes about an hour. Two runs for the same version (the release event and a dispatch after a
-  fix, or a re-run of a failed leg) publish in the order they finish, so the older source
-  commit can replace the newer report (`vv/<version>/` is replaced with `rsync --delete`; the
-  page's provenance then shows the older sha).
-- **Why it matters:** rare but silent.
-- **Suggested fix:** job-level concurrency on `run` keyed by the resolved version, e.g.
-  `group: vv-run-${{ needs.resolve.outputs.version }}-${{ matrix.standard }}` with
-  `cancel-in-progress: true`.
-- **Why deferred:** rare; "consider job-level concurrency on run".
-- **State: open.**
-
 ---
 
 ## Tests
@@ -555,3 +537,4 @@ Counts: 23 open, 0 partly resolved, 7 resolved, 0 silently dropped.
 | T11-M4 | Overlapping size figures in the Task 11 log (public package and `internal/validation_verification` counted twice) | Restated in the HANDOVER (Task 15): 164 files, 2.03 MB uncompressed / 0.49 MB compressed, ≈ 11 % of the 4.43 MB wheel. Outside the repository. |
 | T13-M6 | `previews.rebase_links` rewrote only `docs/versions.json`; in a preview the report's version switcher would lead to the live site | commit "vv: put the V+V report into PR previews and onto the landing page": `rebase_links` also rebases `vv/versions.json` (`jupedsim.org/tools/jps_website_tooling/previews.py`), test `test_rebase_links_rebases_vv_versions`. Takes effect for previews once merged: `deploy-previews.yml` runs the tooling of the default branch. |
 | T14-M3 | The fast report was built in a separate CI job into an artifact nothing used, so PR previews had no report (dead `[V+V]` link) and jupedsim was compiled twice per run | commit "vv: put the V+V report into PR previews and onto the landing page": action input `include-vv` builds the fast report into the same `website` artifact (`.github/actions/build-website/action.yml`); `build-documentation.yml` sets it and drops the `report` job; `deploy-previews.yml` lists the report's preview URL in the PR body. |
+| T14-M6 | Only the `publish` job of `docs.yml` / `vv.yml` was serialised, so two runs for the same version published in the order their builds finished and an older source commit could replace newer docs or a newer report | commit "CI: cancel an older docs or V+V run on the same ref": both workflows use a workflow-level group `docs-` / `vv-${{ github.ref }}` with `cancel-in-progress: true`; the job-level `pages-docs` / `pages-vv` groups are gone. Not covered: a re-run of an old run after a newer one finished, and a release next to a dispatch on its branch (different refs). |
